@@ -297,6 +297,143 @@ public static class UiText
         _ => "搜索:"
     };
 
+    public static string PartAll => Current switch
+    {
+        UiLanguage.Japanese => "すべて",
+        UiLanguage.English => "All",
+        _ => "全部"
+    };
+
+    public static string PartAccessories => Current switch
+    {
+        UiLanguage.Japanese => "アクセ全般",
+        UiLanguage.English => "All Acc",
+        _ => "全部配件"
+    };
+
+    public static string NoMatchingKeys => Current switch
+    {
+        UiLanguage.Japanese => "該当するキーがありません",
+        UiLanguage.English => "No matching shapekeys",
+        _ => "无匹配的形态键"
+    };
+
+    public static string GetSlotDisplayName(string slotCategory)
+    {
+        if (string.IsNullOrEmpty(slotCategory))
+            return slotCategory ?? string.Empty;
+
+        var key = slotCategory.ToLowerInvariant();
+        return Current switch
+        {
+            UiLanguage.Japanese => key switch
+            {
+                "body" => "体",
+                "head" => "顔/頭",
+                "eye" => "目",
+                "hairf" => "前髪",
+                "hairr" => "後髪",
+                "hairs" or "hairs_2" => "横髪",
+                "hairt" or "hairt_2" => "エクステ",
+                "hairaho" => "アホ毛",
+                "wear" => "トップス",
+                "skirt" => "ボトムス",
+                "onepiece" => "ワンピース",
+                "mizugi" or "mizugi_top" or "mizugi_buttom" => "水着",
+                "panz" => "パンツ",
+                "slip" => "スリップ",
+                "bra" => "ブラ",
+                "stkg" => "靴下",
+                "shoes" => "靴",
+                "headset" => "ヘッドドレス",
+                "glove" => "手袋",
+                "outerwear" => "アウター",
+                "jacket" => "ジャケット",
+                "vest" => "ベスト",
+                "shirt" => "シャツ",
+                "megane" => "眼鏡",
+                "kubiwa" => "首輪",
+                "acchat" or "acchat_2" => "帽子",
+                "acchead" or "acchead_2" => "頭アクセ",
+                "accface" => "顔アクセ",
+                "acchana" => "鼻",
+                "accha" => "歯/口",
+                "acckubi" or "acckubiwa" => "首アクセ",
+                "accheso" => "へそ",
+                "accude" or "accude_2" => "腕",
+                "accashi" or "accashi_2" => "足",
+                "accsenaka" => "背中",
+                "accshippo" => "尻尾",
+                "acckoshi" => "腰",
+                "accmimir" => "右耳",
+                "accmimil" => "左耳",
+                "accnipr" => "右乳首",
+                "accnipl" => "左乳首",
+                "accanl" => "アナル",
+                "accvag" => "前穴",
+                "accxxx" => "局部アクセ",
+                "handitemr" => "右手",
+                "handiteml" => "左手",
+                "chikubi" => "乳首",
+                "underhair" => "アンダーヘア",
+                _ => slotCategory
+            },
+            UiLanguage.English => slotCategory,
+            _ => key switch
+            {
+                "body" => "身体",
+                "head" => "头部/脸",
+                "eye" => "眼睛",
+                "hairf" => "前发",
+                "hairr" => "后发",
+                "hairs" or "hairs_2" => "侧发",
+                "hairt" or "hairt_2" => "发束",
+                "hairaho" => "呆毛",
+                "wear" => "上衣",
+                "skirt" => "裙子/下装",
+                "onepiece" => "连衣裙",
+                "mizugi" or "mizugi_top" or "mizugi_buttom" => "泳装",
+                "panz" => "内裤",
+                "slip" => "衬裙",
+                "bra" => "胸罩",
+                "stkg" => "袜子",
+                "shoes" => "鞋子",
+                "headset" => "头饰",
+                "glove" => "手套",
+                "outerwear" => "外套",
+                "jacket" => "夹克",
+                "vest" => "马甲",
+                "shirt" => "衬衫",
+                "megane" => "眼镜",
+                "kubiwa" => "项圈",
+                "acchat" or "acchat_2" => "帽子",
+                "acchead" or "acchead_2" => "头饰件",
+                "accface" => "面部配饰",
+                "acchana" => "鼻饰",
+                "accha" => "口/齿饰",
+                "acckubi" or "acckubiwa" => "颈饰",
+                "accheso" => "肚脐饰",
+                "accude" or "accude_2" => "臂饰",
+                "accashi" or "accashi_2" => "腿饰",
+                "accsenaka" => "背饰",
+                "accshippo" => "尾巴",
+                "acckoshi" => "腰饰",
+                "accmimir" => "右耳饰",
+                "accmimil" => "左耳饰",
+                "accnipr" => "右乳饰",
+                "accnipl" => "左乳饰",
+                "accanl" => "后庭饰",
+                "accvag" => "私处饰",
+                "accxxx" => "局部饰品",
+                "handitemr" => "右手道具",
+                "handiteml" => "左手道具",
+                "chikubi" => "乳头",
+                "underhair" => "阴毛",
+                _ => slotCategory
+            }
+        };
+    }
+
     public static string[] GetAnimeTypeLabels() => Current switch
     {
         UiLanguage.Japanese => new[] { "アニメなし", "増加", "減少", "反復", "ランダム" },

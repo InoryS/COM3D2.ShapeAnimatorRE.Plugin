@@ -276,35 +276,30 @@ public sealed class ShapeAnimatorUI
                 bindingsChanged = true;
             }
 
-            // + 形态键选择下拉框（支持搜索）
+            // + 形态键选择下拉框（按字母排序 + 配件置后 + 部位筛选 + 关键字搜索）
             rectItem.x += rectItem.width;
             rectItem.width = fontSize * 2f;
             if (GUI.Button(rectItem, "+", _gsButton))
             {
-                var keys = GetSelectableKeysForEntry(entry);
-                if (keys.Length > 0)
+                var catalog = GetSelectableCatalogForEntry(entry);
+                if (catalog != null && catalog.Items.Count > 0)
                 {
                     var capturedEntry = entry;
+                    var popupWidth = Mathf.Max(rectScrollInner.width * 0.78f, fontSize * 18f);
+                    var desiredHeight = Screen.height * 0.55f;
                     var itemYPos = _winRect.y + rectItem.y + itemHeight + rectScrollView.y - _scrollPos.y;
-                    var popupHeight = Mathf.Min(itemHeight * (keys.Length + 1.5f), Screen.height * 0.5f);
                     if (itemYPos > Screen.height * 0.5f)
-                        itemYPos = Mathf.Max(0f, itemYPos - itemHeight - popupHeight);
+                        itemYPos = Mathf.Max(0f, itemYPos - itemHeight - desiredHeight);
 
-                    _combo.Open(
-                        new Rect(_winRect.x + rectScrollInner.x + rectScrollInner.width * 0.45f,
-                            itemYPos,
-                            rectScrollInner.width * 0.55f + fontSize,
-                            itemHeight * (keys.Length + 1.5f)),
-                        keys,
+                    var popupX = _winRect.x + _winRect.width - popupWidth;
+                    _combo.OpenShapekeyPicker(
+                        new Rect(popupX, itemYPos, popupWidth, desiredHeight),
+                        catalog,
                         (int)fontSize,
-                        searchable: true,
-                        onSelect: selectedIdx =>
+                        selectedKey =>
                         {
-                            if (selectedIdx >= 0 && selectedIdx < keys.Length)
-                            {
-                                capturedEntry.Tag = keys[selectedIdx];
-                                _plugin.OnStructureChanged();
-                            }
+                            capturedEntry.Tag = selectedKey;
+                            _plugin.OnStructureChanged();
                         });
                 }
             }
@@ -757,20 +752,20 @@ public sealed class ShapeAnimatorUI
         return $"#{entry.MaidSlotIndex} (N/A)";
     }
 
-    private string[] GetSelectableKeysForEntry(ShapeAnimatorEntry entry)
+    private MorphController.ShapekeyCatalog GetSelectableCatalogForEntry(ShapeAnimatorEntry entry)
     {
         var maids = _plugin.MaidTracker;
         if (maids.Maids.Count == 0)
-            return new string[0];
+            return null;
 
         if (entry.Mod == ModType.All)
-            return MorphController.GetAllKeysFromMaids(maids.Maids, _plugin.IgnoreKeys);
+            return MorphController.BuildShapekeyCatalogFromMaids(maids.Maids, _plugin.IgnoreKeys);
 
         var targetIdx = entry.ResolvedMaidIndex >= 0 && entry.ResolvedMaidIndex < maids.Maids.Count
             ? entry.ResolvedMaidIndex
             : 0;
 
-        return MorphController.GetAllKeys(maids.Maids[targetIdx].body0, _plugin.IgnoreKeys);
+        return MorphController.BuildShapekeyCatalog(maids.Maids[targetIdx].body0, _plugin.IgnoreKeys);
     }
 
     private void ShowToast(string text)
@@ -886,29 +881,47 @@ public sealed class ShapeAnimatorUI
     }
 
     /// <summary>
-    ///     支持关键字过滤的弹出下拉菜单。
+    ///     支持关键字搜索与按部位筛选的弹出下拉菜单。
     /// </summary>
     private sealed class SearchableComboBox
     {
+        private const string PartFilterAll = "__ALL__";
+        private const string PartFilterAllAccessories = "__ACC__";
+
+        private struct PartTab
+        {
+            public string FilterKey;
+            public string Label;
+        }
+
         public int WindowId { get; }
         public Rect Rect { get; set; }
         public bool Show { get; private set; }
         public bool CanCloseByOutsideClick => Time.frameCount > _openedFrame;
 
         private int _openedFrame = -1;
+        private bool _isCatalogMode;
+        private MorphController.ShapekeyCatalog _catalog;
+        private PartTab[] _partTabs = new PartTab[0];
+        private string _selectedPartFilter = PartFilterAll;
+        private Vector2 _partScrollPos;
+
         private string[] _allItems = new string[0];
-        private string[] _filteredItems = new string[0];
+        private string[] _filteredLabels = new string[0];
+        private string[] _filteredKeys = new string[0];
         private int[] _filteredOriginalIndices = new int[0];
         private string _searchText = string.Empty;
         private bool _searchable;
         private float _itemHeight;
         private int _fontSize;
-        private Action<int> _onSelect;
+        private Action<int> _onSelectIndex;
+        private Action<string> _onSelectKey;
         private Vector2 _scrollPos;
 
         private GUIStyle _gsSelectionGrid;
         private GUIStyle _gsText;
         private GUIStyle _gsLabel;
+        private GUIStyle _gsButton;
 
         public SearchableComboBox(int windowId)
         {
@@ -917,40 +930,44 @@ public sealed class ShapeAnimatorUI
 
         public void Open(Rect desiredRect, string[] items, int fontSize, bool searchable, Action<int> onSelect)
         {
+            _isCatalogMode = false;
+            _catalog = null;
+            _partTabs = new PartTab[0];
+            _selectedPartFilter = PartFilterAll;
+
             _allItems = items ?? new string[0];
             _searchable = searchable;
             _searchText = string.Empty;
             _fontSize = fontSize;
             _itemHeight = fontSize * 1.5f;
-            _onSelect = onSelect;
+            _onSelectIndex = onSelect;
+            _onSelectKey = null;
             _scrollPos = Vector2.zero;
 
             RebuildFiltered();
+            InitRectAndStyles(desiredRect, fontSize, Screen.height * 0.5f);
 
-            var maxHeight = Screen.height * 0.5f;
-            var actualHeight = Mathf.Min(desiredRect.height, maxHeight);
-            var clampedX = Mathf.Clamp(desiredRect.x, 0f, Mathf.Max(0f, Screen.width - desiredRect.width));
-            var clampedY = Mathf.Clamp(desiredRect.y, 0f, Mathf.Max(0f, Screen.height - actualHeight));
-            Rect = new Rect(clampedX, clampedY, desiredRect.width, actualHeight);
+            _openedFrame = Time.frameCount;
+            Show = true;
+        }
 
-            _gsSelectionGrid = new GUIStyle
-            {
-                fontSize = fontSize,
-                normal = new GUIStyleState { textColor = Color.white, background = Texture2D.blackTexture },
-                hover = new GUIStyleState { textColor = Color.black, background = Texture2D.whiteTexture }
-            };
+        public void OpenShapekeyPicker(Rect desiredRect, MorphController.ShapekeyCatalog catalog, int fontSize, Action<string> onSelectKey)
+        {
+            _isCatalogMode = true;
+            _catalog = catalog;
+            _searchable = true;
+            _searchText = string.Empty;
+            _selectedPartFilter = PartFilterAll;
+            _fontSize = fontSize;
+            _itemHeight = fontSize * 1.5f;
+            _onSelectIndex = null;
+            _onSelectKey = onSelectKey;
+            _scrollPos = Vector2.zero;
+            _partScrollPos = Vector2.zero;
 
-            _gsText = new GUIStyle(GUI.skin.textField)
-            {
-                fontSize = fontSize,
-                alignment = TextAnchor.MiddleLeft
-            };
-
-            _gsLabel = new GUIStyle(GUI.skin.label)
-            {
-                fontSize = fontSize,
-                alignment = TextAnchor.MiddleLeft
-            };
+            BuildPartTabs();
+            RebuildFiltered();
+            InitRectAndStyles(desiredRect, fontSize, Screen.height * 0.6f);
 
             _openedFrame = Time.frameCount;
             Show = true;
@@ -967,9 +984,11 @@ public sealed class ShapeAnimatorUI
             if (_searchable)
             {
                 var labelWidth = _fontSize * 3.5f;
+                var clearBtnWidth = _fontSize * 1.8f;
                 GUI.Label(new Rect(4f, 2f, labelWidth, _itemHeight), UiText.SearchLabel, _gsLabel);
+                var textWidth = Rect.width - labelWidth - clearBtnWidth - 10f;
                 var nextSearch = GUI.TextField(
-                    new Rect(labelWidth + 4f, 2f, Rect.width - labelWidth - 8f, _itemHeight),
+                    new Rect(labelWidth + 4f, 2f, textWidth, _itemHeight),
                     _searchText,
                     _gsText);
                 if (nextSearch != _searchText)
@@ -979,12 +998,77 @@ public sealed class ShapeAnimatorUI
                     RebuildFiltered();
                 }
 
+                if (GUI.Button(new Rect(Rect.width - clearBtnWidth - 4f, 2f, clearBtnWidth, _itemHeight), "×", _gsButton) &&
+                    _searchText.Length > 0)
+                {
+                    _searchText = string.Empty;
+                    _scrollPos = Vector2.zero;
+                    RebuildFiltered();
+                }
+
                 topOffset = _itemHeight + 4f;
             }
 
+            // 部位筛选按钮区（仅形态键选择模式显示）
+            if (_isCatalogMode && _partTabs.Length > 1)
+            {
+                const int cols = 3;
+                var btnHeight = _itemHeight * 0.9f;
+                var totalRows = (_partTabs.Length + cols - 1) / cols;
+                var visibleRows = Math.Min(totalRows, 3);
+                var areaHeight = visibleRows * btnHeight + 2f;
+                var contentHeight = totalRows * btnHeight + 2f;
+                var needPartScroll = totalRows > visibleRows;
+                var areaWidth = Rect.width - 8f;
+                var innerWidth = needPartScroll ? areaWidth - 16f : areaWidth;
+                var colWidth = innerWidth / cols;
+
+                if (needPartScroll)
+                {
+                    _partScrollPos = GUI.BeginScrollView(
+                        new Rect(4f, topOffset, areaWidth, areaHeight),
+                        _partScrollPos,
+                        new Rect(0f, 0f, innerWidth, contentHeight));
+                }
+
+                for (var i = 0; i < _partTabs.Length; i++)
+                {
+                    var row = i / cols;
+                    var col = i % cols;
+                    var x = (needPartScroll ? 0f : 4f) + col * colWidth;
+                    var y = (needPartScroll ? 0f : topOffset) + row * btnHeight;
+
+                    var tab = _partTabs[i];
+                    var isSelected = string.Equals(_selectedPartFilter, tab.FilterKey, StringComparison.OrdinalIgnoreCase);
+                    var prevColor = GUI.color;
+                    if (isSelected)
+                        GUI.color = Color.cyan;
+
+                    if (GUI.Button(new Rect(x, y, colWidth - 2f, btnHeight - 2f), tab.Label, _gsButton))
+                    {
+                        if (!isSelected)
+                        {
+                            _selectedPartFilter = tab.FilterKey;
+                            _scrollPos = Vector2.zero;
+                            RebuildFiltered();
+                        }
+                    }
+
+                    GUI.color = prevColor;
+                }
+
+                if (needPartScroll)
+                {
+                    GUI.EndScrollView();
+                }
+
+                topOffset += areaHeight + 3f;
+                GUI.DrawTexture(new Rect(4f, topOffset - 2f, Rect.width - 8f, 1f), Texture2D.whiteTexture);
+            }
+
             var listAreaHeight = Mathf.Max(_itemHeight, Rect.height - topOffset);
-            var contentHeight = Mathf.Max(listAreaHeight, _filteredItems.Length * _itemHeight);
-            var needScroll = contentHeight > listAreaHeight + 1f;
+            var listContentHeight = Mathf.Max(listAreaHeight, _filteredLabels.Length * _itemHeight);
+            var needScroll = listContentHeight > listAreaHeight + 1f;
             var itemWidth = needScroll ? Rect.width - 18f : Rect.width;
 
             if (needScroll)
@@ -992,25 +1076,44 @@ public sealed class ShapeAnimatorUI
                 _scrollPos = GUI.BeginScrollView(
                     new Rect(0f, topOffset, Rect.width, listAreaHeight),
                     _scrollPos,
-                    new Rect(0f, 0f, itemWidth, contentHeight));
+                    new Rect(0f, 0f, itemWidth, listContentHeight));
             }
 
-            var gridRect = new Rect(0f, needScroll ? 0f : topOffset, itemWidth, _filteredItems.Length * _itemHeight);
-            var clicked = _filteredItems.Length > 0
-                ? GUI.SelectionGrid(gridRect, -1, _filteredItems, 1, _gsSelectionGrid)
-                : -1;
+            var clicked = -1;
+            if (_filteredLabels.Length > 0)
+            {
+                var gridRect = new Rect(0f, needScroll ? 0f : topOffset, itemWidth, _filteredLabels.Length * _itemHeight);
+                clicked = GUI.SelectionGrid(gridRect, -1, _filteredLabels, 1, _gsSelectionGrid);
+            }
+            else
+            {
+                GUI.Label(new Rect(6f, needScroll ? 4f : topOffset + 4f, itemWidth - 12f, _itemHeight), UiText.NoMatchingKeys, _gsLabel);
+            }
 
             if (needScroll)
             {
                 GUI.EndScrollView();
             }
 
-            if (clicked >= 0 && clicked < _filteredOriginalIndices.Length)
+            if (clicked >= 0)
             {
-                var originalIndex = _filteredOriginalIndices[clicked];
-                Show = false;
-                _onSelect?.Invoke(originalIndex);
-                return;
+                if (_isCatalogMode)
+                {
+                    if (clicked < _filteredKeys.Length)
+                    {
+                        var selectedKey = _filteredKeys[clicked];
+                        Show = false;
+                        _onSelectKey?.Invoke(selectedKey);
+                        return;
+                    }
+                }
+                else if (clicked < _filteredOriginalIndices.Length)
+                {
+                    var originalIndex = _filteredOriginalIndices[clicked];
+                    Show = false;
+                    _onSelectIndex?.Invoke(originalIndex);
+                    return;
+                }
             }
 
             if (CanCloseByOutsideClick && GetAnyMouseDown() && !Rect.Contains(GetGuiMousePosition()))
@@ -1019,30 +1122,173 @@ public sealed class ShapeAnimatorUI
             }
         }
 
+        private void InitRectAndStyles(Rect desiredRect, int fontSize, float maxHeight)
+        {
+            var actualHeight = Mathf.Min(desiredRect.height, maxHeight);
+            var clampedX = Mathf.Clamp(desiredRect.x, 0f, Mathf.Max(0f, Screen.width - desiredRect.width));
+            var clampedY = Mathf.Clamp(desiredRect.y, 0f, Mathf.Max(0f, Screen.height - actualHeight));
+            Rect = new Rect(clampedX, clampedY, desiredRect.width, actualHeight);
+
+            _gsSelectionGrid = new GUIStyle
+            {
+                fontSize = fontSize,
+                alignment = TextAnchor.MiddleLeft,
+                padding = new RectOffset(6, 4, 0, 0),
+                normal = new GUIStyleState { textColor = Color.white, background = Texture2D.blackTexture },
+                hover = new GUIStyleState { textColor = Color.black, background = Texture2D.whiteTexture }
+            };
+
+            _gsText = new GUIStyle(GUI.skin.textField)
+            {
+                fontSize = fontSize,
+                alignment = TextAnchor.MiddleLeft
+            };
+
+            _gsLabel = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = fontSize,
+                alignment = TextAnchor.MiddleLeft
+            };
+
+            _gsButton = new GUIStyle(GUI.skin.button)
+            {
+                fontSize = Mathf.Max(8, fontSize - 1),
+                alignment = TextAnchor.MiddleCenter
+            };
+        }
+
+        private void BuildPartTabs()
+        {
+            if (_catalog == null)
+            {
+                _partTabs = new PartTab[0];
+                return;
+            }
+
+            var tabs = new List<PartTab>
+            {
+                new PartTab { FilterKey = PartFilterAll, Label = UiText.PartAll }
+            };
+
+            var insertedAllAcc = false;
+            for (var i = 0; i < _catalog.AvailableSlots.Count; i++)
+            {
+                var slot = _catalog.AvailableSlots[i];
+                if (!insertedAllAcc && _catalog.AccessorySlotCount > 1 && MorphController.IsAccessorySlot(slot))
+                {
+                    tabs.Add(new PartTab { FilterKey = PartFilterAllAccessories, Label = UiText.PartAccessories });
+                    insertedAllAcc = true;
+                }
+
+                tabs.Add(new PartTab
+                {
+                    FilterKey = slot,
+                    Label = UiText.GetSlotDisplayName(slot)
+                });
+            }
+
+            _partTabs = tabs.ToArray();
+        }
+
         private void RebuildFiltered()
         {
+            if (_isCatalogMode)
+            {
+                RebuildCatalogFiltered();
+                return;
+            }
+
             if (!_searchable || string.IsNullOrEmpty(_searchText))
             {
-                _filteredItems = _allItems;
+                _filteredLabels = _allItems;
                 _filteredOriginalIndices = new int[_allItems.Length];
                 for (var i = 0; i < _allItems.Length; i++)
                     _filteredOriginalIndices[i] = i;
                 return;
             }
 
-            var items = new List<string>();
+            var labels = new List<string>();
             var indices = new List<int>();
             for (var i = 0; i < _allItems.Length; i++)
             {
                 if (_allItems[i].IndexOf(_searchText, StringComparison.OrdinalIgnoreCase) >= 0)
                 {
-                    items.Add(_allItems[i]);
+                    labels.Add(_allItems[i]);
                     indices.Add(i);
                 }
             }
 
-            _filteredItems = items.ToArray();
+            _filteredLabels = labels.ToArray();
             _filteredOriginalIndices = indices.ToArray();
+        }
+
+        private void RebuildCatalogFiltered()
+        {
+            if (_catalog == null || _catalog.Items.Count == 0)
+            {
+                _filteredLabels = new string[0];
+                _filteredKeys = new string[0];
+                return;
+            }
+
+            var isAll = string.Equals(_selectedPartFilter, PartFilterAll, StringComparison.Ordinal);
+            var isAllAcc = string.Equals(_selectedPartFilter, PartFilterAllAccessories, StringComparison.Ordinal);
+            var hasSearch = !string.IsNullOrEmpty(_searchText);
+
+            var matched = new List<MorphController.ShapekeyItem>();
+            for (var i = 0; i < _catalog.Items.Count; i++)
+            {
+                var item = _catalog.Items[i];
+                if (!isAll)
+                {
+                    if (isAllAcc)
+                    {
+                        var inAnyAcc = false;
+                        foreach (var slot in item.Slots)
+                        {
+                            if (MorphController.IsAccessorySlot(slot))
+                            {
+                                inAnyAcc = true;
+                                break;
+                            }
+                        }
+
+                        if (!inAnyAcc)
+                            continue;
+                    }
+                    else if (!item.Slots.Contains(_selectedPartFilter))
+                    {
+                        continue;
+                    }
+                }
+
+                if (hasSearch &&
+                    item.Key.IndexOf(_searchText, StringComparison.OrdinalIgnoreCase) < 0 &&
+                    item.DisplayLabel.IndexOf(_searchText, StringComparison.OrdinalIgnoreCase) < 0)
+                {
+                    continue;
+                }
+
+                matched.Add(item);
+            }
+
+            // 在非“全部”视图下（单部位或全部配件），直接按纯字母顺序排序
+            if (!isAll)
+            {
+                matched.Sort((a, b) =>
+                {
+                    var cmp = StringComparer.OrdinalIgnoreCase.Compare(a.Key, b.Key);
+                    return cmp != 0 ? cmp : StringComparer.Ordinal.Compare(a.Key, b.Key);
+                });
+            }
+
+            _filteredLabels = new string[matched.Count];
+            _filteredKeys = new string[matched.Count];
+            for (var i = 0; i < matched.Count; i++)
+            {
+                _filteredKeys[i] = matched[i].Key;
+                _filteredLabels[i] = isAll || isAllAcc ? matched[i].DisplayLabel : matched[i].Key;
+            }
         }
     }
 

@@ -17,7 +17,7 @@ namespace COM3D2.ShapeAnimatorRE.Plugin;
 public sealed class ShapeAnimatorPlugin : BaseUnityPlugin
 {
     public const string PluginGuid = "COM3D2.ShapeAnimatorRE.Plugin";
-    public const string PluginVersion = "1.0.1";
+    public const string PluginVersion = "1.1.0";
 
 #if COM3D25_UNITY_2022
     public const string PluginName = "COM3D25.ShapeAnimatorRE.Plugin";

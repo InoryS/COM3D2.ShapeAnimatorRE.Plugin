@@ -486,75 +486,153 @@ public sealed class MorphController
         _dirtyMorphs.Clear();
     }
 
-    public static string[] GetAllKeys(TBody body, HashSet<string> ignoreKeys)
+    public sealed class ShapekeyItem
     {
-        var result = new List<string>();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        var morphs = new List<TMorph>(16);
-        CollectBodyMorphs(body, morphs);
-
-        var slotKeys = new List<string>();
-        for (var i = 0; i < morphs.Count; i++)
-        {
-            slotKeys.Clear();
-            var morph = morphs[i];
-            foreach (var keyObj in morph.hash.Keys)
-            {
-                if (keyObj is not string key || string.IsNullOrEmpty(key))
-                    continue;
-                if (seen.Contains(key))
-                    continue;
-                if (ignoreKeys != null && ignoreKeys.Contains(key))
-                    continue;
-
-                seen.Add(key);
-                slotKeys.Add(key);
-            }
-
-            slotKeys.Sort(StringComparer.Ordinal);
-            result.AddRange(slotKeys);
-        }
-
-        return result.ToArray();
+        public string Key { get; set; }
+        public string DisplayLabel { get; set; }
+        public bool IsAccessoryOnly { get; set; }
+        public HashSet<string> Slots { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public string PrimaryAccessorySlot { get; set; } = string.Empty;
     }
 
-    public static string[] GetAllKeysFromMaids(IList<Maid> maids, HashSet<string> ignoreKeys)
+    public sealed class ShapekeyCatalog
     {
-        var result = new List<string>();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        var morphs = new List<TMorph>(16);
-        var slotKeys = new List<string>();
+        public List<ShapekeyItem> Items { get; } = new();
+        public List<string> AvailableSlots { get; } = new();
+        public bool HasAccessorySlots { get; set; }
+        public int AccessorySlotCount { get; set; }
+    }
 
-        for (var m = 0; m < maids.Count; m++)
+    public static bool IsAccessorySlot(string category)
+    {
+        if (string.IsNullOrEmpty(category))
+            return false;
+
+        if (category.StartsWith("acc", StringComparison.OrdinalIgnoreCase) ||
+            category.StartsWith("seieki_", StringComparison.OrdinalIgnoreCase) ||
+            category.StartsWith("kousoku_", StringComparison.OrdinalIgnoreCase) ||
+            category.StartsWith("HandItem", StringComparison.OrdinalIgnoreCase))
         {
-            var maid = maids[m];
-            if (maid == null || maid.body0 == null)
-                continue;
+            return true;
+        }
 
+        return string.Equals(category, "kubiwa", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(category, "megane", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static ShapekeyCatalog BuildShapekeyCatalog(TBody body, HashSet<string> ignoreKeys)
+    {
+        var bodies = new List<TBody>(1);
+        if (body != null)
+            bodies.Add(body);
+        return BuildShapekeyCatalog(bodies, ignoreKeys);
+    }
+
+    public static ShapekeyCatalog BuildShapekeyCatalogFromMaids(IList<Maid> maids, HashSet<string> ignoreKeys)
+    {
+        var bodies = new List<TBody>(maids.Count);
+        for (var i = 0; i < maids.Count; i++)
+        {
+            var body = maids[i]?.body0;
+            if (body != null)
+                bodies.Add(body);
+        }
+
+        return BuildShapekeyCatalog(bodies, ignoreKeys);
+    }
+
+    private static ShapekeyCatalog BuildShapekeyCatalog(List<TBody> bodies, HashSet<string> ignoreKeys)
+    {
+        var catalog = new ShapekeyCatalog();
+        var itemMap = new Dictionary<string, ShapekeyItem>(StringComparer.Ordinal);
+        var nonAccSlots = new List<string>();
+        var accSlots = new List<string>();
+        var seenSlots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var morphs = new List<TMorph>(16);
+
+        for (var b = 0; b < bodies.Count; b++)
+        {
             morphs.Clear();
-            CollectBodyMorphs(maid.body0, morphs);
+            CollectBodyMorphs(bodies[b], morphs);
+
             for (var i = 0; i < morphs.Count; i++)
             {
-                slotKeys.Clear();
-                foreach (var keyObj in morphs[i].hash.Keys)
+                var morph = morphs[i];
+                var slotName = morph.bodyskin != null && !string.IsNullOrEmpty(morph.bodyskin.Category)
+                    ? morph.bodyskin.Category
+                    : "other";
+                var isAcc = IsAccessorySlot(slotName);
+                var slotHasAnyValidKey = false;
+
+                foreach (var keyObj in morph.hash.Keys)
                 {
                     if (keyObj is not string key || string.IsNullOrEmpty(key))
-                        continue;
-                    if (seen.Contains(key))
                         continue;
                     if (ignoreKeys != null && ignoreKeys.Contains(key))
                         continue;
 
-                    seen.Add(key);
-                    slotKeys.Add(key);
+                    slotHasAnyValidKey = true;
+
+                    if (!itemMap.TryGetValue(key, out var item))
+                    {
+                        item = new ShapekeyItem
+                        {
+                            Key = key,
+                            IsAccessoryOnly = isAcc,
+                            PrimaryAccessorySlot = isAcc ? slotName : string.Empty
+                        };
+                        itemMap[key] = item;
+                    }
+                    else
+                    {
+                        if (!isAcc)
+                        {
+                            item.IsAccessoryOnly = false;
+                        }
+                        else if (string.IsNullOrEmpty(item.PrimaryAccessorySlot))
+                        {
+                            item.PrimaryAccessorySlot = slotName;
+                        }
+                    }
+
+                    item.Slots.Add(slotName);
                 }
 
-                slotKeys.Sort(StringComparer.Ordinal);
-                result.AddRange(slotKeys);
+                if (slotHasAnyValidKey && seenSlots.Add(slotName))
+                {
+                    if (isAcc)
+                        accSlots.Add(slotName);
+                    else
+                        nonAccSlots.Add(slotName);
+                }
             }
         }
 
-        return result.ToArray();
+        catalog.AvailableSlots.AddRange(nonAccSlots);
+        catalog.AvailableSlots.AddRange(accSlots);
+        catalog.HasAccessorySlots = accSlots.Count > 0;
+        catalog.AccessorySlotCount = accSlots.Count;
+
+        foreach (var item in itemMap.Values)
+        {
+            item.DisplayLabel = item.IsAccessoryOnly && !string.IsNullOrEmpty(item.PrimaryAccessorySlot)
+                ? $"{item.Key}  [{item.PrimaryAccessorySlot}]"
+                : item.Key;
+            catalog.Items.Add(item);
+        }
+
+        // 非配件形态键按字母顺序排在前面，仅由配件添加的形态键按字母顺序排在最后面
+        catalog.Items.Sort(CompareShapekeyItems);
+        return catalog;
+    }
+
+    private static int CompareShapekeyItems(ShapekeyItem a, ShapekeyItem b)
+    {
+        if (a.IsAccessoryOnly != b.IsAccessoryOnly)
+            return a.IsAccessoryOnly ? 1 : -1;
+
+        var cmp = StringComparer.OrdinalIgnoreCase.Compare(a.Key, b.Key);
+        return cmp != 0 ? cmp : StringComparer.Ordinal.Compare(a.Key, b.Key);
     }
 
     public void UpdateBlinkState()
