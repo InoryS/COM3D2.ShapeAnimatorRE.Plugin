@@ -13,7 +13,7 @@ A modernized, Harmony-powered rewrite of **COM3D2.ShapeAnimator.Plugin**, built 
   - Follows the `COM3D2.PluginTemplate` multi-target layout (`.slnx`, SDK-style `.csproj`, NuGet `COM3D2.GameLibs`, automated GitHub Actions build & release pipelines).
   - Produces `COM3D2.ShapeAnimatorRE.Plugin.dll` (`net35`, Unity 5.6.4) and `COM3D25.ShapeAnimatorRE.Plugin.dll` (`net48`, Unity 2022.3.62).
 - **Optimized Shapekey Pipeline (Inspired by `COM3D2.ShapekeyMaster`)**:
-  - Tracks `TMorph` (and `TMorphSkin` on COM3D2.5) lifecycle directly via Harmony patches on `InitGameObject` and `DeleteObj` instead of scanning every slot every frame.
+  - Tracks `TMorph` (and `TMorphSkin` on COM3D2.5) lifecycle directly via Harmony patches on constructors and `DeleteObj` instead of scanning every slot every frame.
   - Pre-resolves and caches `(TMorph -> BoundEntry[MorphIndex])` mappings so Harmony prefixes on `FixBlendValues` / `FixBlendValues_Face` apply animated values with zero GC allocation and zero `Hashtable` lookups.
   - Batches dirty morph refreshes per frame: each affected `TMorph` recomputes vertices at most once per frame even when multiple sliders target the same mesh.
   - Preserves active shapekeys automatically across outfit changes and `Maid.AllProcProp` / `AllProcPropSeq`.
@@ -88,7 +88,7 @@ Original UnityInjector plugin released anonymously at `ux.getuploader.com/com3d2
   - 遵循 `COM3D2.PluginTemplate` 双目标工程模板（`.slnx`、SDK 风格 `.csproj`、BepInEx NuGet 游戏库、GitHub Actions 自动构建与自动发版）。
   - 分别构建 `COM3D2.ShapeAnimatorRE.Plugin.dll`（`net35` / Unity 5.6.4）与 `COM3D25.ShapeAnimatorRE.Plugin.dll`（`net48` / Unity 2022.3.62）。
 - **形态键管线深度优化（参考 `COM3D2.ShapekeyMaster`）**：
-  - 通过 Harmony 钩子在 `InitGameObject` / `DeleteObj` 中精确追踪 `TMorph`（以及 COM3D2.5 的 `TMorphSkin`）的生命周期，无需每帧遍历槽位。
+  - 通过 Harmony 钩子在构造函数与 `DeleteObj` 中精确追踪 `TMorph`（以及 COM3D2.5 的 `TMorphSkin`）的生命周期，无需每帧遍历槽位。
   - 预解析并缓存 `TMorph -> BoundEntry[MorphIndex]` 映射表，在 `FixBlendValues` / `FixBlendValues_Face` Prefix 热路径中零 GC 分配、零 `Hashtable` 查表直接注入数值。
   - 按帧合并脏网格刷新：同一 `TMorph` 即使挂有多条动画，每帧也最多只重算一次顶点网格。
   - 换装或 `Maid.AllProcProp` / `AllProcPropSeq` 执行后自动保持受控形态键，不再失效。

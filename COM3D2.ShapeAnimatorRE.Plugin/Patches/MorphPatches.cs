@@ -1,12 +1,12 @@
 using System;
 using HarmonyLib;
-using UnityEngine;
 
 namespace COM3D2.ShapeAnimatorRE.Plugin.Patches;
 
 /// <summary>
 ///     Harmony 补丁集合：
-///     1. 追踪 TMorph（及 COM3D2.5 的 TMorphSkin）的初始化与销毁；
+///     1. 通过安全构造函数与 DeleteObj 追踪 TMorph（及 COM3D2.5 的 TMorphSkin）的生命周期
+///        （避免补丁含 unsafe/fixed 指针的 InitGameObject 导致 Mono 2.0 JIT 崩溃）；
 ///     2. 在 FixBlendValues / FixBlendValues_Face 执行前注入 ShapeAnimator 形态键值；
 ///     3. 在 Maid.AllProcProp / AllProcPropSeq 后自动恢复受控形态键；
 ///     4. 当鼠标悬停在插件 UI 上时阻止 UltimateOrbitCamera 响应镜头控制。
@@ -15,9 +15,9 @@ internal static class MorphPatches
 {
     private static bool _loggedErrorOnce;
 
-    [HarmonyPatch(typeof(TMorph), nameof(TMorph.InitGameObject), typeof(GameObject))]
+    [HarmonyPatch(typeof(TMorph), MethodType.Constructor, typeof(TBodySkin))]
     [HarmonyPostfix]
-    private static void TMorph_InitGameObject_Postfix(TMorph __instance)
+    private static void TMorph_Ctor_Postfix(TMorph __instance)
     {
         try
         {
@@ -25,7 +25,7 @@ internal static class MorphPatches
         }
         catch (Exception ex)
         {
-            LogOnce("TMorph_InitGameObject_Postfix", ex);
+            LogOnce("TMorph_Ctor_Postfix", ex);
         }
     }
 
@@ -60,10 +60,10 @@ internal static class MorphPatches
 
 #if COM3D25_UNITY_2022
     // COM3D2.5 的 KCES / CRC 新身体与部件使用 TMorphSkin（继承 TMorph 并完全重写方法且隐藏基类数组字段），
-    // 因此必须同步补丁 TMorphSkin 的对应重写方法。
-    [HarmonyPatch(typeof(TMorphSkin), nameof(TMorphSkin.InitGameObject), typeof(GameObject))]
+    // 因此必须同步补丁 TMorphSkin 的构造函数及对应重写方法。
+    [HarmonyPatch(typeof(TMorphSkin), MethodType.Constructor, typeof(TBodySkin), typeof(bool))]
     [HarmonyPostfix]
-    private static void TMorphSkin_InitGameObject_Postfix(TMorphSkin __instance)
+    private static void TMorphSkin_Ctor_Postfix(TMorphSkin __instance)
     {
         try
         {
@@ -71,7 +71,7 @@ internal static class MorphPatches
         }
         catch (Exception ex)
         {
-            LogOnce("TMorphSkin_InitGameObject_Postfix", ex);
+            LogOnce("TMorphSkin_Ctor_Postfix", ex);
         }
     }
 

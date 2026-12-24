@@ -17,7 +17,7 @@ public sealed class MorphController
         public int MorphIndex;
     }
 
-    private readonly struct MorphKeyPair : IEquatable<MorphKeyPair>
+    private struct MorphKeyPair : IEquatable<MorphKeyPair>
     {
         public readonly TMorph Morph;
         public readonly int MorphIndex;
@@ -48,6 +48,7 @@ public sealed class MorphController
     }
 
     private readonly HashSet<TMorph> _activeMorphs = new();
+    private readonly HashSet<TMorph> _pendingMorphs = new();
     private readonly Dictionary<TMorph, List<BoundEntry>> _morphBindings = new();
     private readonly Dictionary<ShapeAnimatorEntry, List<TMorph>> _entryToMorphs = new();
 
@@ -118,7 +119,8 @@ public sealed class MorphController
     }
 
     /// <summary>
-    ///     由 Harmony Postfix (TMorph/TMorphSkin.InitGameObject) 调用，注册新初始化完成的 TMorph。
+    ///     由 Harmony Postfix (TMorph/TMorphSkin 构造函数) 调用，注册新创建的 TMorph。
+    ///     构造时其 hash/mesh 尚未填充，先加入待初始化集合，待 InitGameObject 完成后自动绑定。
     /// </summary>
     public void RegisterMorph(TMorph morph)
     {
@@ -126,7 +128,36 @@ public sealed class MorphController
             return;
 
         _activeMorphs.Add(morph);
+        _pendingMorphs.Add(morph);
         BindingsDirty = true;
+    }
+
+    /// <summary>
+    ///     检查是否有新构造的 TMorph 已经完成 InitGameObject 初始化（可用）。
+    /// </summary>
+    public void CheckPendingMorphsReady()
+    {
+        if (_pendingMorphs.Count == 0)
+            return;
+
+        _scratchMorphList.Clear();
+        foreach (var morph in _pendingMorphs)
+        {
+            if (morph == null || morph.bodyskin == null)
+            {
+                _scratchMorphList.Add(morph);
+            }
+            else if (IsMorphUsable(morph))
+            {
+                _scratchMorphList.Add(morph);
+                BindingsDirty = true;
+            }
+        }
+
+        for (var i = 0; i < _scratchMorphList.Count; i++)
+        {
+            _pendingMorphs.Remove(_scratchMorphList[i]);
+        }
     }
 
     /// <summary>
@@ -138,6 +169,7 @@ public sealed class MorphController
             return;
 
         _activeMorphs.Remove(morph);
+        _pendingMorphs.Remove(morph);
         _morphBindings.Remove(morph);
         _dirtyMorphs.Remove(morph);
 
@@ -178,7 +210,7 @@ public sealed class MorphController
         _deadMorphs.Clear();
         foreach (var morph in _activeMorphs)
         {
-            if (!IsMorphUsable(morph))
+            if (!_pendingMorphs.Contains(morph) && !IsMorphUsable(morph))
                 _deadMorphs.Add(morph);
         }
 
@@ -186,6 +218,7 @@ public sealed class MorphController
         {
             var dead = _deadMorphs[i];
             _activeMorphs.Remove(dead);
+            _pendingMorphs.Remove(dead);
             _morphBindings.Remove(dead);
             _dirtyMorphs.Remove(dead);
         }
@@ -369,6 +402,21 @@ public sealed class MorphController
     {
         if (!ShapeAnimatorPlugin.EnabledConfig.Value)
             return;
+
+        if (_pendingMorphs.Count > 0 && _pendingMorphs.Remove(morph))
+        {
+            var plugin = ShapeAnimatorPlugin.Instance;
+            if (plugin != null && IsMorphUsable(morph))
+            {
+                if (plugin.MaidTracker.Refresh())
+                    plugin.MaidTracker.ResolveAll(plugin.Entries);
+                RebuildBindings(plugin.Entries, plugin.MaidTracker, true);
+            }
+            else
+            {
+                BindingsDirty = true;
+            }
+        }
 
         if (!_morphBindings.TryGetValue(morph, out var bindings) || bindings.Count == 0)
             return;
@@ -564,6 +612,7 @@ public sealed class MorphController
     {
         RestoreAllBlinkStates();
         _activeMorphs.Clear();
+        _pendingMorphs.Clear();
         _morphBindings.Clear();
         _entryToMorphs.Clear();
         _previousBoundPairs.Clear();

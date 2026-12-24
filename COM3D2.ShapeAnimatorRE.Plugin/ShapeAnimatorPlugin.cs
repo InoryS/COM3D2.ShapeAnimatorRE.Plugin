@@ -142,6 +142,8 @@ public sealed class ShapeAnimatorPlugin : BaseUnityPlugin
             }
         }
 
+        MorphController.CheckPendingMorphsReady();
+
         if (MorphController.BindingsDirty)
         {
             MorphController.RebuildBindings(Entries, MaidTracker, EnabledConfig.Value);
