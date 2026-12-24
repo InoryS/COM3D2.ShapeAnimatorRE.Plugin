@@ -1,0 +1,1173 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using COM3D2.ShapeAnimatorRE.Plugin.Core;
+using COM3D2.ShapeAnimatorRE.Plugin.Data;
+using UnityEngine;
+
+namespace COM3D2.ShapeAnimatorRE.Plugin.UI;
+
+/// <summary>
+///     ShapeAnimatorRE 的 IMGUI 界面层（主面板、动画类型弹出菜单、带搜索下拉框、精确数值输入窗口）。
+/// </summary>
+public sealed class ShapeAnimatorUI
+{
+    private const int MainWindowId = 19042;
+    private const int AnimePopupWindowId = 19043;
+    private const int ComboWindowId = 19044;
+    private const int NumericWindowId = 19045;
+
+    private enum FilterMode
+    {
+        All,
+        Normal,
+        Id,
+        Name,
+        Count
+    }
+
+    private readonly ShapeAnimatorPlugin _plugin;
+    private readonly SearchableComboBox _combo = new(ComboWindowId);
+    private readonly NumericInputPopup _numWindow = new(NumericWindowId);
+
+    private Rect _winRect;
+    private Rect _animePopupRect;
+    private Vector2 _lastScreenSize = Vector2.zero;
+    private Vector2 _scrollPos = Vector2.zero;
+    private float _scrollInnerHeight;
+    private float _winHeight = 120f;
+
+    private bool _showAnimePopup;
+    private int _activeAnimePopupIndex = -1;
+    private int _animePopupOpenedFrame = -1;
+    private int _confirmRemoveIndex = -1;
+    private float _messageTimer;
+    private string _messageText = string.Empty;
+
+    private FilterMode _filterMode = FilterMode.All;
+    private int _filterMaidIndex;
+
+    // 缓存 GUIStyle，仅在字体大小变化时重建
+    private int _cachedFontSize = -1;
+    private GUIStyle _gsWin;
+    private GUIStyle _gsLabel;
+    private GUIStyle _gsLabelR;
+    private GUIStyle _gsToggle;
+    private GUIStyle _gsButton;
+    private GUIStyle _gsText;
+    private GUIStyle _gsSelectionGrid;
+
+    public bool Visible { get; set; }
+
+    public ShapeAnimatorUI(ShapeAnimatorPlugin plugin)
+    {
+        _plugin = plugin;
+    }
+
+    public void ResetTransientState()
+    {
+        Visible = false;
+        _showAnimePopup = false;
+        _activeAnimePopupIndex = -1;
+        _confirmRemoveIndex = -1;
+        _combo.Close();
+        _numWindow.Close();
+    }
+
+    public bool IsMouseOverAnyWindow()
+    {
+        if (!Visible)
+            return false;
+
+        var mouse = GetGuiMousePosition();
+        if (_winRect.Contains(mouse))
+            return true;
+        if (_showAnimePopup && _animePopupRect.Contains(mouse))
+            return true;
+        if (_combo.Show && _combo.Rect.Contains(mouse))
+            return true;
+        if (_numWindow.Show && _numWindow.Rect.Contains(mouse))
+            return true;
+
+        return false;
+    }
+
+    public void Draw()
+    {
+        if (!Visible)
+            return;
+
+        if (_messageTimer > 0f)
+        {
+            _messageTimer -= Time.unscaledDeltaTime;
+            if (_messageTimer < 0f)
+                _messageTimer = 0f;
+        }
+
+        var fontSize = GetScaledPixels(ShapeAnimatorPlugin.FontSizeConfig.Value);
+        EnsureStyles(fontSize);
+
+        var winWidth = fontSize * 24f;
+        if (_winRect.width < 1f)
+        {
+            _winRect.Set(Screen.width - winWidth, 0f, winWidth, _winHeight);
+        }
+
+        if (Mathf.Abs(_winHeight - _winRect.height) > 0.5f || Mathf.Abs(winWidth - _winRect.width) > 0.5f)
+        {
+            _winRect.Set(_winRect.x, _winRect.y, winWidth, _winHeight);
+        }
+
+        var currentScreen = new Vector2(Screen.width, Screen.height);
+        if (_lastScreenSize != currentScreen)
+        {
+            _winRect.Set(_winRect.x, _winRect.y, winWidth, _winHeight);
+            _lastScreenSize = currentScreen;
+        }
+
+        ClampWindowToScreen(ref _winRect);
+
+        var title = $"{ShapeAnimatorPlugin.PluginDisplayTitle} v{ShapeAnimatorPlugin.PluginVersion}";
+        _winRect = GUI.Window(MainWindowId, _winRect, DrawMainWindow, title, _gsWin);
+
+        if (_showAnimePopup)
+        {
+            _animePopupRect = GUI.Window(AnimePopupWindowId, _animePopupRect, DrawAnimePopupWindow, string.Empty, _gsWin);
+            GUI.BringWindowToFront(AnimePopupWindowId);
+            if (Time.frameCount > _animePopupOpenedFrame && GetAnyMouseDown() && !_animePopupRect.Contains(GetGuiMousePosition()))
+            {
+                _showAnimePopup = false;
+            }
+        }
+
+        if (_combo.Show)
+        {
+            _combo.Rect = GUI.Window(_combo.WindowId, _combo.Rect, _combo.DrawWindow, string.Empty, _gsWin);
+            GUI.BringWindowToFront(_combo.WindowId);
+            if (Event.current.type == EventType.Repaint && IsMouseOnRect(_combo.Rect) && (GetAnyMouseDown() || IsMouseWheelUsed()))
+            {
+                Input.ResetInputAxes();
+            }
+        }
+
+        if (_numWindow.Show)
+        {
+            _numWindow.Rect = GUI.Window(_numWindow.WindowId, _numWindow.Rect, _numWindow.DrawWindow, string.Empty, _gsWin);
+            GUI.BringWindowToFront(_numWindow.WindowId);
+        }
+
+        if (IsMouseOnRect(_winRect))
+        {
+            if (GetAnyMouseDown() && _combo.Show && _combo.CanCloseByOutsideClick && !IsMouseOnRect(_combo.Rect))
+            {
+                _combo.Close();
+            }
+
+            if (Event.current.type == EventType.Repaint && (GetAnyMouseDown() || IsMouseWheelUsed()))
+            {
+                Input.ResetInputAxes();
+            }
+        }
+    }
+
+    private void DrawMainWindow(int winId)
+    {
+        var entries = _plugin.Entries;
+        var maids = _plugin.MaidTracker;
+        var groups = _plugin.GroupManager;
+        var sliderRange = ShapeAnimatorPlugin.SliderRangeConfig.Value;
+
+        float fontSize = _gsLabel.fontSize;
+        var itemHeight = fontSize * 1.5f;
+        var margin = fontSize * 0.5f;
+
+        var rectInner = new Rect(fontSize * 0.5f, fontSize + margin, _winRect.width - fontSize, _winRect.height - fontSize);
+        var rectItem = new Rect(rectInner.x, rectInner.y, rectInner.width, itemHeight);
+
+        var closeBtnSize = GetScaledPixels(8) * 2f;
+        if (GUI.Button(new Rect(0f, 0f, closeBtnSize, closeBtnSize), "×", _gsButton))
+        {
+            Visible = false;
+            _showAnimePopup = false;
+            _combo.Close();
+            _numWindow.Close();
+        }
+
+        if (maids.Maids.Count == 0)
+        {
+            GUI.Label(rectItem, UiText.NoMaidHint, _gsLabel);
+            _winHeight = rectItem.y + rectItem.height + margin;
+            GUI.DragWindow();
+            ConsumeMouseUpIfOverGui();
+            return;
+        }
+
+        if (_filterMaidIndex >= maids.Maids.Count)
+            _filterMaidIndex = 0;
+
+        rectItem.Set(rectInner.x, rectItem.y, rectInner.width * 0.5f, itemHeight);
+        GUI.Label(rectItem, UiText.ColumnName, _gsLabel);
+        rectItem.Set(rectItem.x + rectItem.width, rectItem.y, rectItem.width, itemHeight);
+        GUI.Label(rectItem, UiText.ColumnKey, _gsLabel);
+
+        var scrollViewHeight = Mathf.Min(_scrollInnerHeight, Screen.height * 0.7f);
+        var rectScrollView = new Rect(0f, rectItem.y + rectItem.height, _winRect.width, scrollViewHeight);
+        var rectScroll = new Rect(0f, 0f, _winRect.width - fontSize * 1.5f, _scrollInnerHeight);
+        var rectScrollInner = new Rect(fontSize * 0.5f, 0f, rectScroll.width - fontSize, _scrollInnerHeight);
+
+        var bindingsChanged = false;
+        var anyValueChanged = false;
+        var animeLabels = UiText.GetAnimeTypeLabels();
+
+        rectItem.Set(0f, 0f, 0f, 0f);
+        _scrollPos = GUI.BeginScrollView(rectScrollView, _scrollPos, rectScroll);
+
+        for (var i = 0; i < entries.Count; i++)
+        {
+            var entry = entries[i];
+            if (!MatchesFilter(entry))
+                continue;
+
+            GUI.enabled = entry.Enable;
+
+            var savedColor = GUI.color;
+            if (entry.GroupMaster)
+                GUI.color = Color.green;
+
+            // 分组按钮
+            rectItem.Set(rectScrollInner.x, rectItem.y + margin + itemHeight * 0.1f, fontSize * 2f, itemHeight * 1.1f);
+            if (GUI.Button(rectItem, entry.Group < 0 ? "G" : entry.Group.ToString(), _gsButton))
+            {
+                var capturedIndex = i;
+                var menus = groups.BuildMenu(capturedIndex);
+                _combo.Open(
+                    new Rect(_winRect.x + rectItem.x,
+                        _winRect.y + rectItem.y + itemHeight + rectScrollView.y - _scrollPos.y,
+                        rectScrollInner.width * 0.6f,
+                        itemHeight * menus.Length),
+                    menus,
+                    (int)fontSize,
+                    searchable: false,
+                    onSelect: selected =>
+                    {
+                        groups.ExecuteMenuSelection(capturedIndex, selected);
+                        _plugin.OnStructureChanged();
+                    });
+            }
+
+            GUI.color = savedColor;
+
+            // 名称输入框
+            rectItem.Set(rectItem.x + rectItem.width, rectItem.y, rectScrollInner.width * 0.5f - fontSize * 2f, rectItem.height);
+            var newName = GUI.TextField(rectItem, entry.Name ?? string.Empty, _gsText);
+            if (newName != entry.Name)
+            {
+                entry.Name = newName;
+                maids.OnEntryNameChanged(entry);
+                bindingsChanged = true;
+            }
+
+            // 形态键 Tag 输入框
+            rectItem.Set(rectItem.x + rectItem.width, rectItem.y, rectItem.width, rectItem.height);
+            var newTag = GUI.TextField(rectItem, entry.Tag ?? string.Empty, _gsText);
+            if (newTag != entry.Tag)
+            {
+                entry.Tag = newTag;
+                bindingsChanged = true;
+            }
+
+            // + 形态键选择下拉框（支持搜索）
+            rectItem.x += rectItem.width;
+            rectItem.width = fontSize * 2f;
+            if (GUI.Button(rectItem, "+", _gsButton))
+            {
+                var keys = GetSelectableKeysForEntry(entry);
+                if (keys.Length > 0)
+                {
+                    var capturedEntry = entry;
+                    var itemYPos = _winRect.y + rectItem.y + itemHeight + rectScrollView.y - _scrollPos.y;
+                    var popupHeight = Mathf.Min(itemHeight * (keys.Length + 1.5f), Screen.height * 0.5f);
+                    if (itemYPos > Screen.height * 0.5f)
+                        itemYPos = Mathf.Max(0f, itemYPos - itemHeight - popupHeight);
+
+                    _combo.Open(
+                        new Rect(_winRect.x + rectScrollInner.x + rectScrollInner.width * 0.45f,
+                            itemYPos,
+                            rectScrollInner.width * 0.55f + fontSize,
+                            itemHeight * (keys.Length + 1.5f)),
+                        keys,
+                        (int)fontSize,
+                        searchable: true,
+                        onSelect: selectedIdx =>
+                        {
+                            if (selectedIdx >= 0 && selectedIdx < keys.Length)
+                            {
+                                capturedEntry.Tag = keys[selectedIdx];
+                                _plugin.OnStructureChanged();
+                            }
+                        });
+                }
+            }
+
+            if (entry.Enable && !entry.Fold)
+            {
+                // 值滑块
+                rectItem.Set(rectScrollInner.x, rectItem.y + rectItem.height + margin, rectScrollInner.width, itemHeight);
+                var newVal = GUI.HorizontalSlider(rectItem, entry.Val, 0f, sliderRange);
+                if (Mathf.Abs(newVal - entry.Val) > 1e-6f)
+                {
+                    entry.Val = newVal;
+                    _plugin.MorphController.MarkEntryDirty(entry);
+                    anyValueChanged = true;
+                }
+
+                // 角色切换与指定模式行
+                rectItem.Set(rectScrollInner.x, rectItem.y + rectItem.height + margin, fontSize * 2f, itemHeight);
+                if (GUI.Button(rectItem, "<", _gsButton))
+                {
+                    if (--entry.MaidSlotIndex < 0)
+                        entry.MaidSlotIndex = maids.Maids.Count - 1;
+                    maids.ResolveEntry(entry);
+                    bindingsChanged = true;
+                }
+
+                rectItem.x += rectItem.width;
+                if (GUI.Button(rectItem, ">", _gsButton))
+                {
+                    if (++entry.MaidSlotIndex >= maids.Maids.Count)
+                        entry.MaidSlotIndex = 0;
+                    maids.ResolveEntry(entry);
+                    bindingsChanged = true;
+                }
+
+                rectItem.x += rectItem.width;
+                var allBtnColor = GUI.color;
+                if (entry.Mod == ModType.All)
+                    GUI.color = Color.cyan;
+                if (GUI.Button(rectItem, "A", _gsButton))
+                {
+                    entry.Mod = entry.Mod == ModType.All ? ModType.Single : ModType.All;
+                    bindingsChanged = true;
+                }
+
+                GUI.color = allBtnColor;
+
+                // 目标角色名称显示
+                rectItem.Set(rectItem.x + rectItem.width, rectItem.y, rectInner.width - fontSize * 10f, itemHeight);
+                GUI.enabled = entry.MaidFixedAssign < 0;
+                GUI.Label(rectItem, GetTargetMaidLabel(entry), _gsLabel);
+                GUI.enabled = true;
+
+                // 指定模式切换按钮
+                rectItem.Set(rectScrollInner.width - fontSize * 5.5f, rectItem.y, fontSize * 6f, itemHeight);
+                var assignBtnLabel = !string.IsNullOrEmpty(entry.MaidGuid)
+                    ? UiText.AssignId
+                    : (entry.MaidFixedAssign >= 0 || MaidTracker.NameAssignRegex.IsMatch(entry.Name ?? string.Empty))
+                        ? UiText.AssignName
+                        : UiText.AssignNormal;
+
+                if (GUI.Button(rectItem, assignBtnLabel, _gsButton))
+                {
+                    maids.CycleAssignMode(entry);
+                    bindingsChanged = true;
+                }
+
+                // 分组从动面板 vs 独立/Master 动画控制面板
+                if (groups.IsSlaveOfActiveMaster(i))
+                {
+                    rectItem.Set(rectScrollInner.x, rectItem.y + rectItem.height + margin, fontSize * 5f, itemHeight);
+                    entry.GroupReverse = GUI.Toggle(rectItem, entry.GroupReverse, UiText.Reverse, _gsToggle);
+
+                    rectItem.Set(rectScrollInner.width - fontSize * 3.5f, rectItem.y, fontSize * 4f, itemHeight);
+                    if (GUI.Button(rectItem, "Num", _gsButton))
+                    {
+                        var capturedEntry = entry;
+                        _numWindow.Open(
+                            new Vector2(_winRect.x + _winRect.width - fontSize * 2f,
+                                _winRect.y + rectItem.y + itemHeight + rectScrollView.y - _scrollPos.y),
+                            fontSize * 12f,
+                            _winRect.width - fontSize * 3f,
+                            (int)fontSize,
+                            new[] { capturedEntry.GroupOffset, capturedEntry.GroupModulate2, capturedEntry.GroupPoint },
+                            isGroupSlave: true,
+                            onApply: vals =>
+                            {
+                                capturedEntry.GroupOffset = vals[0];
+                                capturedEntry.GroupModulate2 = vals[1];
+                                capturedEntry.GroupPoint = vals[2];
+                                _plugin.MorphController.MarkEntryDirty(capturedEntry);
+                            });
+                    }
+
+                    rectItem.x = rectScrollInner.x;
+                    rectItem.width = rectScrollInner.width;
+                    rectItem.y += rectItem.height;
+                    entry.GroupOffset = GUI.HorizontalSlider(rectItem, entry.GroupOffset, -1f, 1f);
+
+                    rectItem.y += rectItem.height;
+                    entry.GroupModulate2 = GUI.HorizontalSlider(rectItem, entry.GroupModulate2, 0f, 1f);
+
+                    rectItem.y += rectItem.height;
+                    entry.GroupPoint = GUI.HorizontalSlider(rectItem, entry.GroupPoint, 0f, 1f);
+                }
+                else
+                {
+                    rectItem.Set(rectScrollInner.x, rectItem.y + rectItem.height + margin, fontSize * 6f, itemHeight);
+                    var animeIdx = (int)entry.AnimeType;
+                    var animeText = animeIdx >= 0 && animeIdx < animeLabels.Length ? animeLabels[animeIdx] : animeLabels[0];
+                    if (GUI.Button(rectItem, animeText, _gsButton))
+                    {
+                        if (_showAnimePopup && _activeAnimePopupIndex == i)
+                        {
+                            _showAnimePopup = false;
+                        }
+                        else
+                        {
+                            _activeAnimePopupIndex = i;
+                            _showAnimePopup = true;
+                            _animePopupOpenedFrame = Time.frameCount;
+                            _animePopupRect.Set(
+                                _winRect.x + rectItem.x,
+                                _winRect.y + rectScrollView.y + rectItem.y + rectItem.height - _scrollPos.y,
+                                rectItem.width,
+                                rectItem.height * animeLabels.Length);
+                        }
+                    }
+
+                    if (entry.AnimeType != AnimeType.None)
+                    {
+                        rectItem.Set(rectItem.x + rectItem.width + fontSize, rectItem.y, fontSize * 7f, itemHeight);
+                        if (GUI.Button(rectItem, UiText.TimerSetting, _gsButton))
+                        {
+                            entry.ExtraSetting = !entry.ExtraSetting;
+                        }
+
+                        if (entry.ActionTimeMax != 0 && entry.ActionIntervalMax != 0)
+                        {
+                            rectItem.Set(rectItem.x + rectItem.width, rectItem.y, fontSize * 3f, itemHeight);
+                            var remain = entry.ActionTimer >= 0f
+                                ? Mathf.CeilToInt(entry.ActionTimer)
+                                : Mathf.CeilToInt(-entry.ActionTime - entry.ActionTimer);
+                            GUI.Label(rectItem, remain.ToString(CultureInfo.InvariantCulture), _gsLabelR);
+                        }
+
+                        rectItem.Set(rectScrollInner.width - fontSize * 3.5f, rectItem.y, fontSize * 4f, itemHeight);
+                        if (GUI.Button(rectItem, "Num", _gsButton))
+                        {
+                            var capturedEntry = entry;
+                            _numWindow.Open(
+                                new Vector2(_winRect.x + _winRect.width - fontSize * 2f,
+                                    _winRect.y + rectItem.y + itemHeight + rectScrollView.y - _scrollPos.y),
+                                fontSize * 12f,
+                                _winRect.width - fontSize * 3f,
+                                (int)fontSize,
+                                new[] { capturedEntry.Modulate1, capturedEntry.Modulate2, capturedEntry.Point },
+                                isGroupSlave: false,
+                                onApply: vals =>
+                                {
+                                    capturedEntry.Modulate1 = vals[0];
+                                    capturedEntry.Modulate2 = vals[1];
+                                    capturedEntry.Point = vals[2];
+                                    _plugin.MorphController.MarkEntryDirty(capturedEntry);
+                                });
+                        }
+
+                        rectItem.Set(rectScrollInner.x, rectItem.y + itemHeight, rectScrollInner.width, itemHeight);
+                        entry.Modulate1 = GUI.HorizontalSlider(rectItem, entry.Modulate1, 0f, 1f);
+
+                        rectItem.Set(rectScrollInner.x, rectItem.y + itemHeight, rectScrollInner.width, itemHeight);
+                        entry.Modulate2 = GUI.HorizontalSlider(rectItem, entry.Modulate2, 0f, 1f);
+
+                        rectItem.Set(rectScrollInner.x, rectItem.y + itemHeight, rectScrollInner.width, itemHeight);
+                        entry.Point = GUI.HorizontalSlider(rectItem, entry.Point, 0f, 1f);
+
+                        if (entry.ExtraSetting)
+                        {
+                            rectItem.Set(rectScrollInner.x, rectItem.y + itemHeight, rectScrollInner.width * 0.5f, itemHeight);
+                            GUI.Label(rectItem, $"{UiText.ActionTime}: {entry.ActionTimeMin}/{entry.ActionTimeMax}/{entry.ActionTime}", _gsLabel);
+
+                            rectItem.Set(rectItem.x + rectItem.width, rectItem.y, rectItem.width, itemHeight);
+                            GUI.Label(rectItem, $"{UiText.ActionInterval}: {entry.ActionIntervalMin}/{entry.ActionIntervalMax}/{entry.ActionInterval}", _gsLabel);
+
+                            rectItem.Set(rectScrollInner.x, rectItem.y + itemHeight, rectScrollInner.width * 0.5f, itemHeight);
+                            entry.ActionTimeMin = (int)GUI.HorizontalSlider(rectItem, entry.ActionTimeMin, 0f, 600f);
+                            if (entry.ActionTimeMin > entry.ActionTimeMax)
+                                entry.ActionTimeMax = entry.ActionTimeMin;
+
+                            rectItem.Set(rectItem.x + rectItem.width, rectItem.y, rectItem.width, itemHeight);
+                            entry.ActionIntervalMin = (int)GUI.HorizontalSlider(rectItem, entry.ActionIntervalMin, 0f, 600f);
+                            if (entry.ActionIntervalMin > entry.ActionIntervalMax)
+                                entry.ActionIntervalMax = entry.ActionIntervalMin;
+
+                            rectItem.Set(rectScrollInner.x, rectItem.y + itemHeight, rectScrollInner.width * 0.5f, itemHeight);
+                            entry.ActionTimeMax = (int)GUI.HorizontalSlider(rectItem, entry.ActionTimeMax, 0f, 600f);
+                            if (entry.ActionTimeMin > entry.ActionTimeMax)
+                                entry.ActionTimeMin = entry.ActionTimeMax;
+
+                            rectItem.Set(rectItem.x + rectItem.width, rectItem.y, rectItem.width, itemHeight);
+                            entry.ActionIntervalMax = (int)GUI.HorizontalSlider(rectItem, entry.ActionIntervalMax, 0f, 600f);
+                            if (entry.ActionIntervalMin > entry.ActionIntervalMax)
+                                entry.ActionIntervalMin = entry.ActionIntervalMax;
+
+                            rectItem.Set(rectScrollInner.x, rectItem.y + itemHeight, fontSize * 7f, itemHeight);
+                            GUI.Label(rectItem, UiText.WaitValueLabel, _gsLabel);
+
+                            var isZero = entry.TimerWaitType == TimerWaitType.Zero;
+                            var isPoint = entry.TimerWaitType == TimerWaitType.Point;
+
+                            rectItem.Set(rectItem.x + rectItem.width, rectItem.y, fontSize * 5.5f, itemHeight);
+                            var nextZero = GUI.Toggle(rectItem, isZero, UiText.WaitZero, _gsToggle);
+                            if (nextZero != isZero)
+                                entry.TimerWaitType = nextZero ? TimerWaitType.Zero : TimerWaitType.None;
+
+                            rectItem.Set(rectItem.x + rectItem.width, rectItem.y, fontSize * 6f, itemHeight);
+                            var nextPoint = GUI.Toggle(rectItem, isPoint, UiText.WaitPoint, _gsToggle);
+                            if (nextPoint != isPoint)
+                                entry.TimerWaitType = nextPoint ? TimerWaitType.Point : TimerWaitType.None;
+                        }
+                    }
+                    else
+                    {
+                        entry.ExtraSetting = false;
+                        rectItem.Set(rectScrollInner.width - fontSize * 1.5f, rectItem.y, fontSize * 2f, itemHeight);
+                        if (GUI.Button(rectItem, "|", _gsButton))
+                        {
+                            entry.Val = 0.5f;
+                            _plugin.MorphController.MarkEntryDirty(entry);
+                            anyValueChanged = true;
+                        }
+                    }
+                }
+            }
+            else
+            {
+                // 折叠或禁用时简要显示目标角色
+                rectItem.Set(rectScrollInner.x + fontSize * 4f, rectItem.y + itemHeight + margin, rectInner.width - fontSize * 16f, itemHeight);
+                GUI.Label(rectItem, GetTargetMaidLabel(entry), _gsLabel);
+                rectItem.y -= itemHeight + margin;
+            }
+
+            // 底部控制按钮行：上移 / 下移 / 折叠 / 启停 / 删除
+            GUI.enabled = true;
+            rectItem.Set(rectScrollInner.x, rectItem.y + itemHeight + margin, fontSize * 2f, itemHeight);
+            if (GUI.Button(rectItem, "△", _gsButton))
+            {
+                _plugin.MoveEntry(i, moveUp: true);
+                bindingsChanged = true;
+            }
+
+            rectItem.x += rectItem.width;
+            if (GUI.Button(rectItem, "▽", _gsButton))
+            {
+                _plugin.MoveEntry(i, moveUp: false);
+                bindingsChanged = true;
+            }
+
+            GUI.enabled = entry.Enable;
+            rectItem.Set(rectScrollInner.width - fontSize * 11.5f, rectItem.y, fontSize * 4f, itemHeight);
+            if (GUI.Button(rectItem, entry.Fold ? "↓" : "↑", _gsButton))
+            {
+                entry.Fold = !entry.Fold;
+            }
+
+            GUI.enabled = true;
+            rectItem.Set(rectScrollInner.width - fontSize * 7.5f, rectItem.y, fontSize * 4f, itemHeight);
+            if (GUI.Button(rectItem, entry.Enable ? UiText.Disable : UiText.Enable, _gsButton))
+            {
+                entry.Enable = !entry.Enable;
+                bindingsChanged = true;
+            }
+
+            rectItem.Set(rectScrollInner.width - fontSize * 3.5f, rectItem.y, fontSize * 4f, itemHeight);
+            if (GUI.Button(rectItem, UiText.Delete, _gsButton))
+            {
+                _confirmRemoveIndex = i;
+            }
+
+            rectItem.Set(rectScrollInner.x, rectItem.y + rectItem.height + itemHeight * 0.1f, rectScrollInner.width, 1f);
+            GUI.DrawTexture(rectItem, Texture2D.whiteTexture);
+        }
+
+        _scrollInnerHeight = rectItem.y + rectItem.height + margin;
+        GUI.enabled = true;
+        GUI.EndScrollView();
+
+        // 底部全局工具栏：添加 / 提示 / 恢复 / 保存
+        rectItem.Set(rectInner.x, rectScrollView.y + rectScrollView.height + margin * 2f, fontSize * 4f, itemHeight);
+        if (GUI.Button(rectItem, UiText.Add, _gsButton))
+        {
+            _confirmRemoveIndex = -1;
+            _plugin.AddEntry();
+            ShowToast(UiText.MsgAdded);
+            bindingsChanged = true;
+        }
+
+        if (_messageTimer > 0f)
+        {
+            rectItem.Set(rectItem.x + rectItem.width + fontSize * 0.5f, rectItem.y, fontSize * 6f, itemHeight);
+            GUI.Label(rectItem, _messageText, _gsLabel);
+        }
+
+        rectItem.Set(_winRect.width - fontSize * 12.5f, rectItem.y, fontSize * 6f, itemHeight);
+        if (GUI.Button(rectItem, UiText.Reload, _gsButton))
+        {
+            _confirmRemoveIndex = -1;
+            _plugin.ReloadPresets();
+            ShowToast(UiText.MsgReloaded);
+            bindingsChanged = true;
+        }
+
+        rectItem.Set(_winRect.width - fontSize * 6.5f, rectItem.y, fontSize * 6f, itemHeight);
+        if (GUI.Button(rectItem, UiText.Save, _gsButton))
+        {
+            _plugin.SavePresets();
+            ShowToast(UiText.MsgSaved);
+        }
+
+        // 筛选器栏
+        rectItem.Set(rectInner.x, rectItem.y + rectItem.height + margin * 0.5f, fontSize * 6f, itemHeight);
+        var filterLabel = _filterMode switch
+        {
+            FilterMode.All => UiText.FilterAll,
+            FilterMode.Normal => UiText.FilterNormal,
+            FilterMode.Id => UiText.FilterId,
+            _ => UiText.FilterName
+        };
+
+        if (GUI.Button(rectItem, filterLabel, _gsButton))
+        {
+            _filterMode = (FilterMode)(((int)_filterMode + 1) % (int)FilterMode.Count);
+        }
+
+        if (_filterMode == FilterMode.Name)
+        {
+            rectItem.Set(rectInner.x + fontSize * 6f, rectItem.y, fontSize * 2f, itemHeight);
+            if (GUI.Button(rectItem, "<", _gsButton))
+            {
+                if (--_filterMaidIndex < 0)
+                    _filterMaidIndex = maids.Maids.Count - 1;
+            }
+
+            rectItem.x += rectItem.width;
+            if (GUI.Button(rectItem, ">", _gsButton))
+            {
+                if (++_filterMaidIndex >= maids.Maids.Count)
+                    _filterMaidIndex = 0;
+            }
+
+            rectItem.Set(rectItem.x + rectItem.width, rectItem.y, rectInner.width - fontSize * 10f, itemHeight);
+            GUI.Label(rectItem, maids.Names[_filterMaidIndex], _gsLabel);
+        }
+
+        // 删除二次确认栏
+        if (_confirmRemoveIndex >= 0 && _confirmRemoveIndex < entries.Count)
+        {
+            rectItem.Set(rectInner.x, rectItem.y + rectItem.height + margin, rectInner.width, itemHeight * 2f);
+            var displayName = string.IsNullOrEmpty(entries[_confirmRemoveIndex].Name)
+                ? entries[_confirmRemoveIndex].Tag
+                : entries[_confirmRemoveIndex].Name;
+            GUI.Label(rectItem, UiText.ConfirmDeletePrompt(displayName), _gsLabel);
+
+            rectItem.Set(rectInner.xMax - fontSize * 8.5f, rectItem.y + rectItem.height + margin, fontSize * 4f, itemHeight);
+            if (GUI.Button(rectItem, UiText.Yes, _gsButton))
+            {
+                _plugin.RemoveEntry(_confirmRemoveIndex);
+                _confirmRemoveIndex = -1;
+                ShowToast(UiText.MsgDeleted);
+                bindingsChanged = true;
+            }
+
+            rectItem.Set(rectInner.xMax - fontSize * 4f, rectItem.y, fontSize * 4f, itemHeight);
+            if (GUI.Button(rectItem, UiText.No, _gsButton))
+            {
+                _confirmRemoveIndex = -1;
+            }
+        }
+        else if (_confirmRemoveIndex >= entries.Count)
+        {
+            _confirmRemoveIndex = -1;
+        }
+
+        _winHeight = rectItem.y + rectItem.height + margin;
+
+        if (bindingsChanged)
+        {
+            _plugin.OnStructureChanged();
+        }
+        else if (anyValueChanged)
+        {
+            _plugin.MorphController.FlushDirtyMorphs();
+        }
+
+        GUI.DragWindow();
+        ConsumeMouseUpIfOverGui();
+    }
+
+    private void DrawAnimePopupWindow(int winId)
+    {
+        var labels = UiText.GetAnimeTypeLabels();
+        var rectItem = new Rect(0f, 0f, _animePopupRect.width, _animePopupRect.height);
+        var selected = GUI.SelectionGrid(rectItem, -1, labels, 1, _gsSelectionGrid);
+        if (selected >= 0)
+        {
+            var entries = _plugin.Entries;
+            if (_activeAnimePopupIndex >= 0 && _activeAnimePopupIndex < entries.Count)
+            {
+                entries[_activeAnimePopupIndex].ChangeAnimeType((AnimeType)selected);
+            }
+
+            _activeAnimePopupIndex = -1;
+            _showAnimePopup = false;
+        }
+    }
+
+    private bool MatchesFilter(ShapeAnimatorEntry entry)
+    {
+        return _filterMode switch
+        {
+            FilterMode.All => true,
+            FilterMode.Id => !string.IsNullOrEmpty(entry.MaidGuid),
+            FilterMode.Name => string.IsNullOrEmpty(entry.MaidGuid) &&
+                               entry.MaidFixedAssign == _filterMaidIndex,
+            FilterMode.Normal => string.IsNullOrEmpty(entry.MaidGuid) &&
+                                 entry.MaidFixedAssign < 0 &&
+                                 !MaidTracker.NameAssignRegex.IsMatch(entry.Name ?? string.Empty),
+            _ => true
+        };
+    }
+
+    private string GetTargetMaidLabel(ShapeAnimatorEntry entry)
+    {
+        if (entry.Mod == ModType.All)
+            return UiText.AllMaids;
+
+        var maids = _plugin.MaidTracker;
+        if (!string.IsNullOrEmpty(entry.MaidGuid))
+        {
+            var suffix = entry.ResolvedMaidIndex < 0 ? " (N/A)" : string.Empty;
+            return "!!" + entry.MaidNameByGuid + suffix;
+        }
+
+        if (entry.ResolvedMaidIndex >= 0 && entry.ResolvedMaidIndex < maids.Names.Count)
+            return maids.Names[entry.ResolvedMaidIndex];
+
+        if (entry.MaidSlotIndex >= 0 && entry.MaidSlotIndex < maids.Names.Count)
+            return maids.Names[entry.MaidSlotIndex];
+
+        return $"#{entry.MaidSlotIndex} (N/A)";
+    }
+
+    private string[] GetSelectableKeysForEntry(ShapeAnimatorEntry entry)
+    {
+        var maids = _plugin.MaidTracker;
+        if (maids.Maids.Count == 0)
+            return new string[0];
+
+        if (entry.Mod == ModType.All)
+            return MorphController.GetAllKeysFromMaids(maids.Maids, _plugin.IgnoreKeys);
+
+        var targetIdx = entry.ResolvedMaidIndex >= 0 && entry.ResolvedMaidIndex < maids.Maids.Count
+            ? entry.ResolvedMaidIndex
+            : 0;
+
+        return MorphController.GetAllKeys(maids.Maids[targetIdx].body0, _plugin.IgnoreKeys);
+    }
+
+    private void ShowToast(string text)
+    {
+        _messageText = text;
+        _messageTimer = 2f;
+    }
+
+    private void EnsureStyles(int fontSize)
+    {
+        if (_cachedFontSize == fontSize && _gsWin != null)
+            return;
+
+        _cachedFontSize = fontSize;
+
+        _gsWin = new GUIStyle(GUI.skin.box)
+        {
+            fontSize = fontSize,
+            alignment = TextAnchor.UpperRight
+        };
+
+        _gsLabel = new GUIStyle(GUI.skin.label)
+        {
+            fontSize = fontSize,
+            alignment = TextAnchor.UpperLeft
+        };
+
+        _gsLabelR = new GUIStyle(GUI.skin.label)
+        {
+            fontSize = fontSize,
+            alignment = TextAnchor.UpperRight
+        };
+
+        _gsToggle = new GUIStyle(GUI.skin.toggle)
+        {
+            fontSize = fontSize,
+            alignment = TextAnchor.MiddleLeft
+        };
+
+        _gsButton = new GUIStyle(GUI.skin.button)
+        {
+            fontSize = fontSize,
+            alignment = TextAnchor.MiddleCenter
+        };
+
+        _gsText = new GUIStyle(GUI.skin.textField)
+        {
+            fontSize = fontSize,
+            alignment = TextAnchor.UpperLeft
+        };
+
+        _gsSelectionGrid = new GUIStyle
+        {
+            fontSize = fontSize,
+            normal = new GUIStyleState
+            {
+                textColor = Color.white,
+                background = Texture2D.blackTexture
+            },
+            hover = new GUIStyleState
+            {
+                textColor = Color.black,
+                background = Texture2D.whiteTexture
+            }
+        };
+    }
+
+    private void ConsumeMouseUpIfOverGui()
+    {
+        if (Event.current.type == EventType.Repaint && Input.GetMouseButtonUp(0) && IsMouseOverAnyWindow())
+        {
+            Input.ResetInputAxes();
+        }
+    }
+
+    private static void ClampWindowToScreen(ref Rect rect)
+    {
+        if (rect.x < -rect.width * 0.9f)
+            rect.x = 0f;
+        else if (rect.x > Screen.width - rect.width * 0.1f)
+            rect.x = Screen.width - rect.width;
+
+        if (rect.y < -rect.height * 0.9f)
+            rect.y = 0f;
+        else if (rect.y > Screen.height - rect.height * 0.1f)
+            rect.y = Screen.height - rect.height;
+    }
+
+    private static int GetScaledPixels(int basePixels)
+    {
+        var scale = 1f + (Screen.width / 1280f - 1f) * 0.6f;
+        return Mathf.Max(8, (int)(scale * basePixels));
+    }
+
+    private static Vector2 GetGuiMousePosition()
+    {
+        return new Vector2(Input.mousePosition.x, Screen.height - Input.mousePosition.y);
+    }
+
+    private static bool IsMouseOnRect(Rect rect)
+    {
+        return rect.Contains(GetGuiMousePosition());
+    }
+
+    private static bool GetAnyMouseDown()
+    {
+        return Input.GetMouseButtonDown(0) || Input.GetMouseButtonDown(1) || Input.GetMouseButtonDown(2);
+    }
+
+    private static bool IsMouseWheelUsed()
+    {
+        return Mathf.Abs(Input.GetAxis("Mouse ScrollWheel")) > 0f || Mathf.Abs(Input.mouseScrollDelta.y) > 0f;
+    }
+
+    /// <summary>
+    ///     支持关键字过滤的弹出下拉菜单。
+    /// </summary>
+    private sealed class SearchableComboBox
+    {
+        public int WindowId { get; }
+        public Rect Rect { get; set; }
+        public bool Show { get; private set; }
+        public bool CanCloseByOutsideClick => Time.frameCount > _openedFrame;
+
+        private int _openedFrame = -1;
+        private string[] _allItems = new string[0];
+        private string[] _filteredItems = new string[0];
+        private int[] _filteredOriginalIndices = new int[0];
+        private string _searchText = string.Empty;
+        private bool _searchable;
+        private float _itemHeight;
+        private int _fontSize;
+        private Action<int> _onSelect;
+        private Vector2 _scrollPos;
+
+        private GUIStyle _gsSelectionGrid;
+        private GUIStyle _gsText;
+        private GUIStyle _gsLabel;
+
+        public SearchableComboBox(int windowId)
+        {
+            WindowId = windowId;
+        }
+
+        public void Open(Rect desiredRect, string[] items, int fontSize, bool searchable, Action<int> onSelect)
+        {
+            _allItems = items ?? new string[0];
+            _searchable = searchable;
+            _searchText = string.Empty;
+            _fontSize = fontSize;
+            _itemHeight = fontSize * 1.5f;
+            _onSelect = onSelect;
+            _scrollPos = Vector2.zero;
+
+            RebuildFiltered();
+
+            var maxHeight = Screen.height * 0.5f;
+            var actualHeight = Mathf.Min(desiredRect.height, maxHeight);
+            var clampedX = Mathf.Clamp(desiredRect.x, 0f, Mathf.Max(0f, Screen.width - desiredRect.width));
+            var clampedY = Mathf.Clamp(desiredRect.y, 0f, Mathf.Max(0f, Screen.height - actualHeight));
+            Rect = new Rect(clampedX, clampedY, desiredRect.width, actualHeight);
+
+            _gsSelectionGrid = new GUIStyle
+            {
+                fontSize = fontSize,
+                normal = new GUIStyleState { textColor = Color.white, background = Texture2D.blackTexture },
+                hover = new GUIStyleState { textColor = Color.black, background = Texture2D.whiteTexture }
+            };
+
+            _gsText = new GUIStyle(GUI.skin.textField)
+            {
+                fontSize = fontSize,
+                alignment = TextAnchor.MiddleLeft
+            };
+
+            _gsLabel = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = fontSize,
+                alignment = TextAnchor.MiddleLeft
+            };
+
+            _openedFrame = Time.frameCount;
+            Show = true;
+        }
+
+        public void Close()
+        {
+            Show = false;
+        }
+
+        public void DrawWindow(int winId)
+        {
+            var topOffset = 0f;
+            if (_searchable)
+            {
+                var labelWidth = _fontSize * 3.5f;
+                GUI.Label(new Rect(4f, 2f, labelWidth, _itemHeight), UiText.SearchLabel, _gsLabel);
+                var nextSearch = GUI.TextField(
+                    new Rect(labelWidth + 4f, 2f, Rect.width - labelWidth - 8f, _itemHeight),
+                    _searchText,
+                    _gsText);
+                if (nextSearch != _searchText)
+                {
+                    _searchText = nextSearch;
+                    _scrollPos = Vector2.zero;
+                    RebuildFiltered();
+                }
+
+                topOffset = _itemHeight + 4f;
+            }
+
+            var listAreaHeight = Mathf.Max(_itemHeight, Rect.height - topOffset);
+            var contentHeight = Mathf.Max(listAreaHeight, _filteredItems.Length * _itemHeight);
+            var needScroll = contentHeight > listAreaHeight + 1f;
+            var itemWidth = needScroll ? Rect.width - 18f : Rect.width;
+
+            if (needScroll)
+            {
+                _scrollPos = GUI.BeginScrollView(
+                    new Rect(0f, topOffset, Rect.width, listAreaHeight),
+                    _scrollPos,
+                    new Rect(0f, 0f, itemWidth, contentHeight));
+            }
+
+            var gridRect = new Rect(0f, needScroll ? 0f : topOffset, itemWidth, _filteredItems.Length * _itemHeight);
+            var clicked = _filteredItems.Length > 0
+                ? GUI.SelectionGrid(gridRect, -1, _filteredItems, 1, _gsSelectionGrid)
+                : -1;
+
+            if (needScroll)
+            {
+                GUI.EndScrollView();
+            }
+
+            if (clicked >= 0 && clicked < _filteredOriginalIndices.Length)
+            {
+                var originalIndex = _filteredOriginalIndices[clicked];
+                Show = false;
+                _onSelect?.Invoke(originalIndex);
+                return;
+            }
+
+            if (CanCloseByOutsideClick && GetAnyMouseDown() && !Rect.Contains(GetGuiMousePosition()))
+            {
+                Show = false;
+            }
+        }
+
+        private void RebuildFiltered()
+        {
+            if (!_searchable || string.IsNullOrEmpty(_searchText))
+            {
+                _filteredItems = _allItems;
+                _filteredOriginalIndices = new int[_allItems.Length];
+                for (var i = 0; i < _allItems.Length; i++)
+                    _filteredOriginalIndices[i] = i;
+                return;
+            }
+
+            var items = new List<string>();
+            var indices = new List<int>();
+            for (var i = 0; i < _allItems.Length; i++)
+            {
+                if (_allItems[i].IndexOf(_searchText, StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    items.Add(_allItems[i]);
+                    indices.Add(i);
+                }
+            }
+
+            _filteredItems = items.ToArray();
+            _filteredOriginalIndices = indices.ToArray();
+        }
+    }
+
+    /// <summary>
+    ///     精确数值输入小窗（支持小数点与负号编辑中间态）。
+    /// </summary>
+    private sealed class NumericInputPopup
+    {
+        public int WindowId { get; }
+        public Rect Rect { get; set; }
+        public bool Show { get; private set; }
+
+        private int _openedFrame = -1;
+        private float _margin;
+        private float _leftFallbackX;
+        private bool _isGroupSlave;
+        private float[] _values = new float[0];
+        private string[] _texts = new string[0];
+        private Action<float[]> _onApply;
+
+        private GUIStyle _gsLabel;
+        private GUIStyle _gsText;
+
+        public NumericInputPopup(int windowId)
+        {
+            WindowId = windowId;
+        }
+
+        public void Open(Vector2 position, float width, float parentWidth, int fontSize, float[] initialValues, bool isGroupSlave, Action<float[]> onApply)
+        {
+            Rect = new Rect(position.x, position.y, width, 0f);
+            _leftFallbackX = position.x - parentWidth - width;
+            _margin = fontSize * 0.3f;
+            _isGroupSlave = isGroupSlave;
+            _onApply = onApply;
+
+            _values = new float[initialValues.Length];
+            _texts = new string[initialValues.Length];
+            for (var i = 0; i < initialValues.Length; i++)
+            {
+                _values[i] = initialValues[i];
+                _texts[i] = initialValues[i].ToString("0.####", CultureInfo.InvariantCulture);
+            }
+
+            _gsLabel = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = fontSize,
+                alignment = TextAnchor.MiddleLeft
+            };
+
+            _gsText = new GUIStyle(GUI.skin.textField)
+            {
+                fontSize = fontSize,
+                alignment = TextAnchor.UpperLeft
+            };
+
+            _openedFrame = Time.frameCount;
+            Show = true;
+        }
+
+        public void Close()
+        {
+            Show = false;
+        }
+
+        public void DrawWindow(int winId)
+        {
+            var fontSize = _gsLabel.fontSize;
+            var rectItem = new Rect(fontSize * 0.5f, fontSize * 0.5f, (Rect.width - fontSize) * 0.5f, fontSize * 1.5f);
+
+            var labels = new[]
+            {
+                _isGroupSlave ? UiText.NumOffset : UiText.NumSpeed,
+                UiText.NumRange,
+                UiText.NumPoint
+            };
+
+            var valueChanged = false;
+            for (var i = 0; i < _values.Length; i++)
+            {
+                GUI.Label(rectItem, labels[i], _gsLabel);
+
+                rectItem.x += rectItem.width;
+                var minVal = _isGroupSlave && i == 0 ? -1f : 0f;
+                const float maxVal = 1f;
+
+                var nextText = GUI.TextField(rectItem, _texts[i], _gsText);
+                if (nextText != _texts[i])
+                {
+                    _texts[i] = nextText;
+                    if (float.TryParse(nextText, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed) ||
+                        float.TryParse(nextText, NumberStyles.Float, CultureInfo.CurrentCulture, out parsed))
+                    {
+                        _values[i] = Mathf.Clamp(parsed, minVal, maxVal);
+                        valueChanged = true;
+                    }
+                }
+
+                rectItem.y += rectItem.height;
+                rectItem.x = fontSize * 0.5f;
+            }
+
+            var targetHeight = rectItem.y + _margin;
+            if (Mathf.Abs(Rect.height - targetHeight) > 0.5f)
+            {
+                Rect = new Rect(Rect.x, Rect.y, Rect.width, targetHeight);
+            }
+
+            if (Rect.x + Rect.width > Screen.width)
+            {
+                Rect = new Rect(Mathf.Max(0f, _leftFallbackX), Rect.y, Rect.width, Rect.height);
+            }
+
+            if (valueChanged)
+            {
+                _onApply?.Invoke(_values);
+            }
+
+            GUI.DragWindow();
+
+            if (Time.frameCount > _openedFrame && GetAnyMouseDown() && !Rect.Contains(GetGuiMousePosition()))
+            {
+                _onApply?.Invoke(_values);
+                Show = false;
+            }
+        }
+    }
+}
