@@ -407,7 +407,7 @@ public sealed class ShapeAnimatorUI
                 }
                 else
                 {
-                    rectItem.Set(rectScrollInner.x, rectItem.y + rectItem.height + margin, fontSize * 6f, itemHeight);
+                    rectItem.Set(rectScrollInner.x, rectItem.y + rectItem.height + margin, fontSize * 8f, itemHeight);
                     var animeIdx = (int)entry.AnimeType;
                     var animeText = animeIdx >= 0 && animeIdx < animeLabels.Length ? animeLabels[animeIdx] : animeLabels[0];
                     if (GUI.Button(rectItem, animeText, _gsButton))
@@ -421,17 +421,21 @@ public sealed class ShapeAnimatorUI
                             _activeAnimePopupIndex = i;
                             _showAnimePopup = true;
                             _animePopupOpenedFrame = Time.frameCount;
+                            var popupHeight = rectItem.height * animeLabels.Length;
+                            var popupY = _winRect.y + rectScrollView.y + rectItem.y + rectItem.height - _scrollPos.y;
+                            if (popupY + popupHeight > Screen.height)
+                                popupY = Mathf.Max(0f, Screen.height - popupHeight);
                             _animePopupRect.Set(
                                 _winRect.x + rectItem.x,
-                                _winRect.y + rectScrollView.y + rectItem.y + rectItem.height - _scrollPos.y,
+                                popupY,
                                 rectItem.width,
-                                rectItem.height * animeLabels.Length);
+                                popupHeight);
                         }
                     }
 
                     if (entry.AnimeType != AnimeType.None)
                     {
-                        rectItem.Set(rectItem.x + rectItem.width + fontSize, rectItem.y, fontSize * 7f, itemHeight);
+                        rectItem.Set(rectItem.x + rectItem.width + fontSize * 0.5f, rectItem.y, fontSize * 6f, itemHeight);
                         if (GUI.Button(rectItem, UiText.TimerSetting, _gsButton))
                         {
                             entry.ExtraSetting = !entry.ExtraSetting;

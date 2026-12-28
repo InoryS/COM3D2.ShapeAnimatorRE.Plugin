@@ -11,7 +11,22 @@ public enum AnimeType
     Increase = 1,
     Decrease = 2,
     Repeat = 3,
-    Random = 4
+    Random = 4,
+
+    /// <summary>两头慢、中间快（SmoothStep，往返同步缓动）。</summary>
+    SlowFastSlow = 5,
+
+    /// <summary>两头快、中间慢（往返同步缓动）。</summary>
+    FastSlowFast = 6,
+
+    /// <summary>缓出曲线（减速到终点）。</summary>
+    EaseOut = 7,
+
+    /// <summary>缓入曲线（从静止加速起步）。</summary>
+    EaseIn = 8,
+
+    /// <summary>弹簧阻尼（带过冲回弹的往返振荡）。</summary>
+    Spring = 9
 }
 
 /// <summary>
@@ -71,9 +86,14 @@ public sealed class ShapeAnimatorEntry : ICloneable
     public float Point { get; set; }
 
     /// <summary>
-    ///     Repeat 方向 (+1 / -1) 或 Random 倒计时剩余帧数。
+    ///     Repeat / 缓动曲线 / 弹簧的往返方向 (+1 / -1)，或 Random 倒计时剩余帧数。
     /// </summary>
     public float Process { get; set; } = 1f;
+
+    /// <summary>
+    ///     缓动曲线 / 弹簧动画的归一化往返进度（0~1，按速度每帧推进）。
+    /// </summary>
+    public float Phase { get; set; }
 
     public bool ExtraSetting { get; set; }
     public float ActionTimer { get; set; }
@@ -125,6 +145,18 @@ public sealed class ShapeAnimatorEntry : ICloneable
     {
         AnimeType = anime;
         Process = anime == AnimeType.Decrease ? -1f : 1f;
+        // 切换缓动曲线/弹簧时重置往返相位，避免残留旧进度
+        if (IsCurveAnimeType(anime))
+            Phase = 0f;
+    }
+
+    public static bool IsCurveAnimeType(AnimeType anime)
+    {
+        return anime == AnimeType.SlowFastSlow ||
+               anime == AnimeType.FastSlowFast ||
+               anime == AnimeType.EaseOut ||
+               anime == AnimeType.EaseIn ||
+               anime == AnimeType.Spring;
     }
 
     public object Clone()

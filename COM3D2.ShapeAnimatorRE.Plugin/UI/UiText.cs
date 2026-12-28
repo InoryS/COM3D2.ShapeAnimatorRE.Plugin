@@ -436,8 +436,20 @@ public static class UiText
 
     public static string[] GetAnimeTypeLabels() => Current switch
     {
-        UiLanguage.Japanese => new[] { "アニメなし", "増加", "減少", "反復", "ランダム" },
-        UiLanguage.English => new[] { "Static", "Increase", "Decrease", "Repeat", "Random" },
-        _ => new[] { "无动画", "递增", "递减", "往复", "随机" }
+        UiLanguage.Japanese => new[]
+        {
+            "アニメなし", "増加", "減少", "反復", "ランダム",
+            "両端遅・中間速", "両端速・中間遅", "イーズアウト", "イーズイン", "スプリング減衰"
+        },
+        UiLanguage.English => new[]
+        {
+            "Static", "Increase", "Decrease", "Repeat", "Random",
+            "Slow-Fast-Slow", "Fast-Slow-Fast", "Ease Out", "Ease In", "Spring"
+        },
+        _ => new[]
+        {
+            "无动画", "递增", "递减", "往复", "随机",
+            "两头慢中间快", "两头快中间慢", "缓出曲线", "缓入曲线", "弹簧阻尼"
+        }
     };
 }

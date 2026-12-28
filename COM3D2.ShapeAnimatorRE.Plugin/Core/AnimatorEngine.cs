@@ -96,6 +96,13 @@ public sealed class AnimatorEngine
                 case AnimeType.Random:
                     ComputeRandom(entry, step);
                     break;
+                case AnimeType.SlowFastSlow:
+                case AnimeType.FastSlowFast:
+                case AnimeType.EaseOut:
+                case AnimeType.EaseIn:
+                case AnimeType.Spring:
+                    entry.Val = ComputeCurve(entry, step);
+                    break;
             }
 
             if (Mathf.Abs(entry.Val - oldVal) > ValueEpsilon)
@@ -141,7 +148,7 @@ public sealed class AnimatorEngine
 
         GetMinMax(slave.GroupPoint, slave.GroupModulate2, out var slaveMin, out _);
 
-        if (master.AnimeType == AnimeType.Repeat)
+        if (master.AnimeType == AnimeType.Repeat || ShapeAnimatorEntry.IsCurveAnimeType(master.AnimeType))
         {
             var dir = master.Process >= 0f ? 1f : -1f;
             normalized = Mathf.PingPong(normalized + slave.GroupOffset * dir, 1f);
@@ -223,6 +230,100 @@ public sealed class AnimatorEngine
             GetMinMax(d.Point, d.Modulate2, out var min, out var max);
             d.Val = Random.Range(min, max);
             d.Process = 20f - (int)(d.Modulate1 * 20f);
+        }
+    }
+
+    /// <summary>
+    ///     缓动曲线与弹簧阻尼的往返（Ping-Pong）动画：
+    ///     Phase 表示单程进度 [0,1]，去程与回程各自完整播放同一条缓动曲线，
+    ///     到达端点后折返，速度复用 Modulate1（与递增/往复相同标度），幅度与基准点复用 Modulate2 / Point。
+    /// </summary>
+    private static float ComputeCurve(ShapeAnimatorEntry d, float step)
+    {
+        GetMinMax(d.Point, d.Modulate2, out var min, out var max);
+        var span = max - min;
+        if (span <= ValueEpsilon)
+            return max;
+
+        // 与 Repeat 完全相同的推进量：每帧 advance = Modulate1 * 0.75 * step
+        var advance = Mathf.Max(0f, d.Modulate1) * 0.75f * step;
+        var dir = d.Process >= 0f ? 1f : -1f;
+
+        if (advance > ValueEpsilon)
+        {
+            d.Phase += advance;
+            // 单程进度到达 1 后从 0 重新开始并翻转方向，保证每一趟都完整播放同一条缓动曲线
+            var guard = 0;
+            while (d.Phase > 1f && guard++ < 8)
+            {
+                d.Phase -= 1f;
+                dir = -dir;
+            }
+
+            d.Phase = Mathf.Clamp01(d.Phase);
+            d.Process = dir;
+        }
+
+        // 去程按 min + span * curve 推进；回程镜像为 max - span * curve，
+        // 使两趟都保持曲线本身的缓动特性（而非变成其反函数）。
+        var shaped = EvaluateCurve(d.AnimeType, d.Phase);
+        var value = dir > 0f ? min + span * shaped : max - span * shaped;
+        return Mathf.Clamp(value, min, max);
+    }
+
+    /// <summary>
+    ///     曲线求值：输入 t ∈ [0, 1] 的单程归一化进度，输出 0~1 的期望值系数。
+    /// </summary>
+    private static float EvaluateCurve(AnimeType type, float t)
+    {
+        t = Mathf.Clamp01(t);
+
+        switch (type)
+        {
+            // 两头慢，中间快：三次 SmoothStep（两端斜率为 0，中点斜率 1.5）
+            case AnimeType.SlowFastSlow:
+                return t * t * (3f - 2f * t);
+
+            // 两头快，中间慢：线性 + 余弦修正（两端斜率 1.8，中点斜率 0.2，单调不减）
+            case AnimeType.FastSlowFast:
+                return t + 0.8f * Mathf.Sin(2f * Mathf.PI * t) / (2f * Mathf.PI);
+
+            // 缓出曲线：三次方减速（EaseOutCubic），起步最快、接近端点时减速为 0
+            case AnimeType.EaseOut:
+            {
+                var inv = 1f - t;
+                return 1f - inv * inv * inv;
+            }
+
+            // 缓入曲线：三次方加速（EaseInCubic），从静止起步、越走越快
+            case AnimeType.EaseIn:
+                return t * t * t;
+
+            // 弹簧阻尼：欠阻尼二阶系统阶跃响应，模拟弹簧到达目标后过冲、回弹再收敛
+            case AnimeType.Spring:
+            {
+                if (t <= 0f)
+                    return 0f;
+                if (t >= 1f)
+                    return 1f;
+
+                const float decay = 4f;
+                const float omega = 10f;
+                var envelope = Mathf.Exp(-decay * t);
+                var oscillation = Mathf.Cos(omega * t) + (decay / omega) * Mathf.Sin(omega * t);
+                var raw = 1f - envelope * oscillation;
+
+                // 将超出 1 的过冲部分柔和折回区间内，形成不越界、首次回弹约 14% 的可见弹性
+                const float overshootScale = 0.5f;
+                if (raw > 1f)
+                    return 1f - (raw - 1f) * overshootScale;
+                if (raw < 0f)
+                    return -raw * overshootScale;
+                return raw;
+            }
+
+            default:
+                return t;
         }
     }
 
