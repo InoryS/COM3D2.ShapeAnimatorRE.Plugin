@@ -8,14 +8,13 @@ using UnityEngine;
 namespace COM3D2.ShapeAnimatorRE.Plugin.UI;
 
 /// <summary>
-///     ShapeAnimatorRE 的 IMGUI 界面层（主面板、动画类型弹出菜单、带搜索下拉框、精确数值输入窗口）。
+///     ShapeAnimatorRE 的 IMGUI 界面层（主面板、动画类型弹出菜单、带搜索下拉框、参数滑块数值输入与说明）。
 /// </summary>
 public sealed class ShapeAnimatorUI
 {
     private const int MainWindowId = 19042;
     private const int AnimePopupWindowId = 19043;
     private const int ComboWindowId = 19044;
-    private const int NumericWindowId = 19045;
 
     private enum FilterMode
     {
@@ -26,9 +25,11 @@ public sealed class ShapeAnimatorUI
         Count
     }
 
+    private const int ParamCount = 3;
+
     private readonly ShapeAnimatorPlugin _plugin;
     private readonly SearchableComboBox _combo = new(ComboWindowId);
-    private readonly NumericInputPopup _numWindow = new(NumericWindowId);
+    private readonly Dictionary<ShapeAnimatorEntry, ParamFieldState> _paramFieldStates = new();
 
     private Rect _winRect;
     private Rect _animePopupRect;
@@ -52,6 +53,8 @@ public sealed class ShapeAnimatorUI
     private GUIStyle _gsWin;
     private GUIStyle _gsLabel;
     private GUIStyle _gsLabelR;
+    private GUIStyle _gsLabelMid;
+    private GUIStyle _gsHelp;
     private GUIStyle _gsToggle;
     private GUIStyle _gsButton;
     private GUIStyle _gsText;
@@ -71,7 +74,7 @@ public sealed class ShapeAnimatorUI
         _activeAnimePopupIndex = -1;
         _confirmRemoveIndex = -1;
         _combo.Close();
-        _numWindow.Close();
+        _paramFieldStates.Clear();
     }
 
     public bool IsMouseOverAnyWindow()
@@ -85,8 +88,6 @@ public sealed class ShapeAnimatorUI
         if (_showAnimePopup && _animePopupRect.Contains(mouse))
             return true;
         if (_combo.Show && _combo.Rect.Contains(mouse))
-            return true;
-        if (_numWindow.Show && _numWindow.Rect.Contains(mouse))
             return true;
 
         return false;
@@ -107,7 +108,8 @@ public sealed class ShapeAnimatorUI
         var fontSize = GetScaledPixels(ShapeAnimatorPlugin.FontSizeConfig.Value);
         EnsureStyles(fontSize);
 
-        var winWidth = fontSize * 24f;
+        // 预留参数名称和数值输入框的空间，避免三个参数挤在一条滑块上。
+        var winWidth = fontSize * 28f;
         if (_winRect.width < 1f)
         {
             _winRect.Set(Screen.width - winWidth, 0f, winWidth, _winHeight);
@@ -150,12 +152,6 @@ public sealed class ShapeAnimatorUI
             }
         }
 
-        if (_numWindow.Show)
-        {
-            _numWindow.Rect = GUI.Window(_numWindow.WindowId, _numWindow.Rect, _numWindow.DrawWindow, string.Empty, _gsWin);
-            GUI.BringWindowToFront(_numWindow.WindowId);
-        }
-
         if (IsMouseOnRect(_winRect))
         {
             if (GetAnyMouseDown() && _combo.Show && _combo.CanCloseByOutsideClick && !IsMouseOnRect(_combo.Rect))
@@ -190,7 +186,6 @@ public sealed class ShapeAnimatorUI
             Visible = false;
             _showAnimePopup = false;
             _combo.Close();
-            _numWindow.Close();
         }
 
         if (maids.Maids.Count == 0)
@@ -374,36 +369,48 @@ public sealed class ShapeAnimatorUI
                     entry.GroupReverse = GUI.Toggle(rectItem, entry.GroupReverse, UiText.Reverse, _gsToggle);
 
                     rectItem.Set(rectScrollInner.width - fontSize * 3.5f, rectItem.y, fontSize * 4f, itemHeight);
-                    if (GUI.Button(rectItem, "Num", _gsButton))
+                    if (GUI.Button(rectItem, UiText.ParamHelpButton, _gsButton))
                     {
-                        var capturedEntry = entry;
-                        _numWindow.Open(
-                            new Vector2(_winRect.x + _winRect.width - fontSize * 2f,
-                                _winRect.y + rectItem.y + itemHeight + rectScrollView.y - _scrollPos.y),
-                            fontSize * 12f,
-                            _winRect.width - fontSize * 3f,
-                            (int)fontSize,
-                            new[] { capturedEntry.GroupOffset, capturedEntry.GroupModulate2, capturedEntry.GroupPoint },
-                            isGroupSlave: true,
-                            onApply: vals =>
-                            {
-                                capturedEntry.GroupOffset = vals[0];
-                                capturedEntry.GroupModulate2 = vals[1];
-                                capturedEntry.GroupPoint = vals[2];
-                                _plugin.MorphController.MarkEntryDirty(capturedEntry);
-                            });
+                        var fieldState = GetParamFieldState(entry, isGroupSlave: true);
+                        fieldState.ShowHelp = !fieldState.ShowHelp;
                     }
 
-                    rectItem.x = rectScrollInner.x;
-                    rectItem.width = rectScrollInner.width;
+                    rectItem.Set(rectScrollInner.x, rectItem.y + rectItem.height + margin, rectScrollInner.width, itemHeight);
                     rectItem.y += rectItem.height;
-                    entry.GroupOffset = GUI.HorizontalSlider(rectItem, entry.GroupOffset, -1f, 1f);
+                    var groupOffset = DrawParamSlider(rectItem, entry, isGroupSlave: true, 0, entry.GroupOffset, -1f, 1f, UiText.ParamPhase);
+                    if (Mathf.Abs(groupOffset - entry.GroupOffset) > 1e-6f)
+                    {
+                        entry.GroupOffset = groupOffset;
+                        _plugin.MorphController.MarkEntryDirty(entry);
+                        anyValueChanged = true;
+                    }
 
                     rectItem.y += rectItem.height;
-                    entry.GroupModulate2 = GUI.HorizontalSlider(rectItem, entry.GroupModulate2, 0f, 1f);
+                    var groupRange = DrawParamSlider(rectItem, entry, isGroupSlave: true, 1, entry.GroupModulate2, 0f, 1f, UiText.ParamRange);
+                    if (Mathf.Abs(groupRange - entry.GroupModulate2) > 1e-6f)
+                    {
+                        entry.GroupModulate2 = groupRange;
+                        _plugin.MorphController.MarkEntryDirty(entry);
+                        anyValueChanged = true;
+                    }
 
                     rectItem.y += rectItem.height;
-                    entry.GroupPoint = GUI.HorizontalSlider(rectItem, entry.GroupPoint, 0f, 1f);
+                    var groupPoint = DrawParamSlider(rectItem, entry, isGroupSlave: true, 2, entry.GroupPoint, 0f, 1f, UiText.ParamBase);
+                    if (Mathf.Abs(groupPoint - entry.GroupPoint) > 1e-6f)
+                    {
+                        entry.GroupPoint = groupPoint;
+                        _plugin.MorphController.MarkEntryDirty(entry);
+                        anyValueChanged = true;
+                    }
+
+                    if (GetParamFieldState(entry, isGroupSlave: true).ShowHelp)
+                    {
+                        rectItem.y += rectItem.height;
+                        var helpHeight = _gsHelp.CalcHeight(new GUIContent(UiText.ParamHelpGroup), rectScrollInner.width);
+                        rectItem.Set(rectScrollInner.x, rectItem.y, rectScrollInner.width, helpHeight);
+                        GUI.Label(rectItem, UiText.ParamHelpGroup, _gsHelp);
+                        rectItem.y += helpHeight - itemHeight;
+                    }
                 }
                 else
                 {
@@ -451,34 +458,45 @@ public sealed class ShapeAnimatorUI
                         }
 
                         rectItem.Set(rectScrollInner.width - fontSize * 3.5f, rectItem.y, fontSize * 4f, itemHeight);
-                        if (GUI.Button(rectItem, "Num", _gsButton))
+                        if (GUI.Button(rectItem, UiText.ParamHelpButton, _gsButton))
                         {
-                            var capturedEntry = entry;
-                            _numWindow.Open(
-                                new Vector2(_winRect.x + _winRect.width - fontSize * 2f,
-                                    _winRect.y + rectItem.y + itemHeight + rectScrollView.y - _scrollPos.y),
-                                fontSize * 12f,
-                                _winRect.width - fontSize * 3f,
-                                (int)fontSize,
-                                new[] { capturedEntry.Modulate1, capturedEntry.Modulate2, capturedEntry.Point },
-                                isGroupSlave: false,
-                                onApply: vals =>
-                                {
-                                    capturedEntry.Modulate1 = vals[0];
-                                    capturedEntry.Modulate2 = vals[1];
-                                    capturedEntry.Point = vals[2];
-                                    _plugin.MorphController.MarkEntryDirty(capturedEntry);
-                                });
+                            var fieldState = GetParamFieldState(entry, isGroupSlave: false);
+                            fieldState.ShowHelpAnim = !fieldState.ShowHelpAnim;
                         }
 
                         rectItem.Set(rectScrollInner.x, rectItem.y + itemHeight, rectScrollInner.width, itemHeight);
-                        entry.Modulate1 = GUI.HorizontalSlider(rectItem, entry.Modulate1, 0f, 1f);
+                        var speed = DrawParamSlider(rectItem, entry, isGroupSlave: false, 0, entry.Modulate1, 0f, 1f, UiText.ParamSpeed);
+                        if (Mathf.Abs(speed - entry.Modulate1) > 1e-6f)
+                        {
+                            entry.Modulate1 = speed;
+                            _plugin.MorphController.MarkEntryDirty(entry);
+                            anyValueChanged = true;
+                        }
 
-                        rectItem.Set(rectScrollInner.x, rectItem.y + itemHeight, rectScrollInner.width, itemHeight);
-                        entry.Modulate2 = GUI.HorizontalSlider(rectItem, entry.Modulate2, 0f, 1f);
+                        rectItem.Set(rectScrollInner.x, rectItem.y + itemHeight * 2f, rectScrollInner.width, itemHeight);
+                        var range = DrawParamSlider(rectItem, entry, isGroupSlave: false, 1, entry.Modulate2, 0f, 1f, UiText.ParamRange);
+                        if (Mathf.Abs(range - entry.Modulate2) > 1e-6f)
+                        {
+                            entry.Modulate2 = range;
+                            _plugin.MorphController.MarkEntryDirty(entry);
+                            anyValueChanged = true;
+                        }
 
-                        rectItem.Set(rectScrollInner.x, rectItem.y + itemHeight, rectScrollInner.width, itemHeight);
-                        entry.Point = GUI.HorizontalSlider(rectItem, entry.Point, 0f, 1f);
+                        rectItem.Set(rectScrollInner.x, rectItem.y + itemHeight * 3f, rectScrollInner.width, itemHeight);
+                        var point = DrawParamSlider(rectItem, entry, isGroupSlave: false, 2, entry.Point, 0f, 1f, UiText.ParamBase);
+                        if (Mathf.Abs(point - entry.Point) > 1e-6f)
+                        {
+                            entry.Point = point;
+                            _plugin.MorphController.MarkEntryDirty(entry);
+                            anyValueChanged = true;
+                        }
+
+                        if (GetParamFieldState(entry, isGroupSlave: false).ShowHelpAnim)
+                        {
+                            var helpHeight = _gsHelp.CalcHeight(new GUIContent(UiText.ParamHelpAnim), rectScrollInner.width);
+                            rectItem.Set(rectScrollInner.x, rectItem.y + itemHeight * 4f, rectScrollInner.width, helpHeight);
+                            GUI.Label(rectItem, UiText.ParamHelpAnim, _gsHelp);
+                        }
 
                         if (entry.ExtraSetting)
                         {
@@ -772,6 +790,94 @@ public sealed class ShapeAnimatorUI
         return MorphController.BuildShapekeyCatalog(maids.Maids[targetIdx].body0, _plugin.IgnoreKeys);
     }
 
+    private ParamFieldState GetParamFieldState(ShapeAnimatorEntry entry, bool isGroupSlave)
+    {
+        if (_paramFieldStates.TryGetValue(entry, out var state))
+            return state;
+
+        state = new ParamFieldState();
+        _paramFieldStates.Add(entry, state);
+        return state;
+    }
+
+    /// <summary>
+    ///     绘制一个带名称、滑块和精确数值输入框的参数行。
+    /// </summary>
+    private float DrawParamSlider(
+        Rect row,
+        ShapeAnimatorEntry entry,
+        bool isGroupSlave,
+        int index,
+        float value,
+        float minValue,
+        float maxValue,
+        string label)
+    {
+        var state = GetParamFieldState(entry, isGroupSlave);
+        var fontSize = _gsLabel.fontSize;
+        var labelWidth = fontSize * 5.2f;
+        var inputWidth = fontSize * 5f;
+        var gap = fontSize * 0.35f;
+
+        if (!state.Initialized[index])
+        {
+            state.Texts[index] = FormatParamValue(value);
+            state.Values[index] = value;
+            state.Initialized[index] = true;
+        }
+        else if (!state.Editing[index] && Mathf.Abs(state.Values[index] - value) > 1e-5f)
+        {
+            state.Texts[index] = FormatParamValue(value);
+            state.Values[index] = value;
+        }
+
+        var labelRect = new Rect(row.x, row.y, labelWidth, row.height);
+        GUI.Label(labelRect, label, _gsLabelMid);
+
+        var sliderWidth = Mathf.Max(fontSize * 3f, row.width - labelWidth - inputWidth - gap);
+        var sliderRect = new Rect(row.x + labelWidth, row.y, sliderWidth, row.height);
+        var nextValue = GUI.HorizontalSlider(sliderRect, value, minValue, maxValue);
+        if (Mathf.Abs(nextValue - value) > 1e-6f)
+        {
+            state.Values[index] = nextValue;
+            state.Texts[index] = FormatParamValue(nextValue);
+            state.Editing[index] = false;
+        }
+
+        var inputRect = new Rect(sliderRect.xMax + gap, row.y, inputWidth, row.height);
+        var nextText = GUI.TextField(inputRect, state.Texts[index], _gsText);
+        if (nextText != state.Texts[index])
+        {
+            state.Texts[index] = nextText;
+            if (TryParseParamValue(nextText, out var parsed))
+            {
+                var clamped = Mathf.Clamp(parsed, minValue, maxValue);
+                nextValue = clamped;
+                state.Values[index] = clamped;
+                state.Editing[index] = false;
+                if (Mathf.Abs(parsed - clamped) > 1e-6f)
+                    state.Texts[index] = FormatParamValue(clamped);
+            }
+            else
+            {
+                state.Editing[index] = true;
+            }
+        }
+
+        return nextValue;
+    }
+
+    private static string FormatParamValue(float value)
+    {
+        return value.ToString("0.####", CultureInfo.InvariantCulture);
+    }
+
+    private static bool TryParseParamValue(string text, out float value)
+    {
+        return float.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out value) ||
+               float.TryParse(text, NumberStyles.Float, CultureInfo.CurrentCulture, out value);
+    }
+
     private void ShowToast(string text)
     {
         _messageText = text;
@@ -801,6 +907,19 @@ public sealed class ShapeAnimatorUI
         {
             fontSize = fontSize,
             alignment = TextAnchor.UpperRight
+        };
+
+        _gsLabelMid = new GUIStyle(GUI.skin.label)
+        {
+            fontSize = fontSize,
+            alignment = TextAnchor.MiddleLeft
+        };
+
+        _gsHelp = new GUIStyle(GUI.skin.label)
+        {
+            fontSize = fontSize,
+            alignment = TextAnchor.UpperLeft,
+            wordWrap = true
         };
 
         _gsToggle = new GUIStyle(GUI.skin.toggle)
@@ -882,6 +1001,16 @@ public sealed class ShapeAnimatorUI
     private static bool IsMouseWheelUsed()
     {
         return Mathf.Abs(Input.GetAxis("Mouse ScrollWheel")) > 0f || Mathf.Abs(Input.mouseScrollDelta.y) > 0f;
+    }
+
+    private sealed class ParamFieldState
+    {
+        public readonly string[] Texts = new string[ParamCount];
+        public readonly float[] Values = new float[ParamCount];
+        public readonly bool[] Initialized = new bool[ParamCount];
+        public readonly bool[] Editing = new bool[ParamCount];
+        public bool ShowHelp;
+        public bool ShowHelpAnim;
     }
 
     /// <summary>
@@ -1296,128 +1425,4 @@ public sealed class ShapeAnimatorUI
         }
     }
 
-    /// <summary>
-    ///     精确数值输入小窗（支持小数点与负号编辑中间态）。
-    /// </summary>
-    private sealed class NumericInputPopup
-    {
-        public int WindowId { get; }
-        public Rect Rect { get; set; }
-        public bool Show { get; private set; }
-
-        private int _openedFrame = -1;
-        private float _margin;
-        private float _leftFallbackX;
-        private bool _isGroupSlave;
-        private float[] _values = new float[0];
-        private string[] _texts = new string[0];
-        private Action<float[]> _onApply;
-
-        private GUIStyle _gsLabel;
-        private GUIStyle _gsText;
-
-        public NumericInputPopup(int windowId)
-        {
-            WindowId = windowId;
-        }
-
-        public void Open(Vector2 position, float width, float parentWidth, int fontSize, float[] initialValues, bool isGroupSlave, Action<float[]> onApply)
-        {
-            Rect = new Rect(position.x, position.y, width, 0f);
-            _leftFallbackX = position.x - parentWidth - width;
-            _margin = fontSize * 0.3f;
-            _isGroupSlave = isGroupSlave;
-            _onApply = onApply;
-
-            _values = new float[initialValues.Length];
-            _texts = new string[initialValues.Length];
-            for (var i = 0; i < initialValues.Length; i++)
-            {
-                _values[i] = initialValues[i];
-                _texts[i] = initialValues[i].ToString("0.####", CultureInfo.InvariantCulture);
-            }
-
-            _gsLabel = new GUIStyle(GUI.skin.label)
-            {
-                fontSize = fontSize,
-                alignment = TextAnchor.MiddleLeft
-            };
-
-            _gsText = new GUIStyle(GUI.skin.textField)
-            {
-                fontSize = fontSize,
-                alignment = TextAnchor.UpperLeft
-            };
-
-            _openedFrame = Time.frameCount;
-            Show = true;
-        }
-
-        public void Close()
-        {
-            Show = false;
-        }
-
-        public void DrawWindow(int winId)
-        {
-            var fontSize = _gsLabel.fontSize;
-            var rectItem = new Rect(fontSize * 0.5f, fontSize * 0.5f, (Rect.width - fontSize) * 0.5f, fontSize * 1.5f);
-
-            var labels = new[]
-            {
-                _isGroupSlave ? UiText.NumOffset : UiText.NumSpeed,
-                UiText.NumRange,
-                UiText.NumPoint
-            };
-
-            var valueChanged = false;
-            for (var i = 0; i < _values.Length; i++)
-            {
-                GUI.Label(rectItem, labels[i], _gsLabel);
-
-                rectItem.x += rectItem.width;
-                var minVal = _isGroupSlave && i == 0 ? -1f : 0f;
-                const float maxVal = 1f;
-
-                var nextText = GUI.TextField(rectItem, _texts[i], _gsText);
-                if (nextText != _texts[i])
-                {
-                    _texts[i] = nextText;
-                    if (float.TryParse(nextText, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed) ||
-                        float.TryParse(nextText, NumberStyles.Float, CultureInfo.CurrentCulture, out parsed))
-                    {
-                        _values[i] = Mathf.Clamp(parsed, minVal, maxVal);
-                        valueChanged = true;
-                    }
-                }
-
-                rectItem.y += rectItem.height;
-                rectItem.x = fontSize * 0.5f;
-            }
-
-            var targetHeight = rectItem.y + _margin;
-            if (Mathf.Abs(Rect.height - targetHeight) > 0.5f)
-            {
-                Rect = new Rect(Rect.x, Rect.y, Rect.width, targetHeight);
-            }
-
-            if (Rect.x + Rect.width > Screen.width)
-            {
-                Rect = new Rect(Mathf.Max(0f, _leftFallbackX), Rect.y, Rect.width, Rect.height);
-            }
-
-            if (valueChanged)
-            {
-                _onApply?.Invoke(_values);
-            }
-
-            GUI.DragWindow();
-
-            if (Time.frameCount > _openedFrame && GetAnyMouseDown() && !Rect.Contains(GetGuiMousePosition()))
-            {
-                _onApply?.Invoke(_values);
-                Show = false;
-            }
-        }
-    }
 }

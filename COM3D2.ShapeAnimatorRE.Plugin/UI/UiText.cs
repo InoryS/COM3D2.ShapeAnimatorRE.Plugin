@@ -262,32 +262,71 @@ public static class UiText
         _ => "否"
     };
 
-    public static string NumSpeed => Current switch
+    public static string ParamSpeed => Current switch
     {
         UiLanguage.Japanese => "速さ",
         UiLanguage.English => "Speed",
         _ => "速度"
     };
 
-    public static string NumOffset => Current switch
+    public static string ParamPhase => Current switch
     {
-        UiLanguage.Japanese => "オフセット",
-        UiLanguage.English => "Offset",
-        _ => "相位偏移"
+        UiLanguage.Japanese => "位相",
+        UiLanguage.English => "Phase",
+        _ => "相位"
     };
 
-    public static string NumRange => Current switch
+    public static string ParamRange => Current switch
     {
         UiLanguage.Japanese => "幅",
         UiLanguage.English => "Range",
-        _ => "幅度"
+        _ => "范围"
     };
 
-    public static string NumPoint => Current switch
+    public static string ParamBase => Current switch
     {
         UiLanguage.Japanese => "基準点",
         UiLanguage.English => "Base",
         _ => "基准点"
+    };
+
+    public static string ParamHelpButton => Current switch
+    {
+        UiLanguage.Japanese => "説明",
+        UiLanguage.English => "Help",
+        _ => "说明"
+    };
+
+    public static string ParamHelpAnim => Current switch
+    {
+        UiLanguage.Japanese =>
+            "速度：アニメの進む速さ。大きいほど速く、0 で停止します。\n" +
+            "幅：シェイプキー値の変化範囲（0~1）。0 で変化なし、1 で 0~1 全体。\n" +
+            "基準点：変化範囲の位置（0~1）。0 で 0 側、1 で 1 側。例：幅 0.5・基準点 0.5 → 変化 0.25~0.75。幅 1 のとき基準点は影響しません。",
+        UiLanguage.English =>
+            "Speed: how fast the animation advances. Higher is faster; 0 stops it.\n" +
+            "Range: how much the shapekey value changes (0~1). 0 = no change, 1 = full 0~1.\n" +
+            "Base: where that range sits (0~1). 0 hugs 0, 1 hugs 1; e.g. Range 0.5 + Base 0.5 -> 0.25~0.75. Base has no effect when Range is 1.",
+        _ =>
+            "速度：动画推进的快慢，越大越快，0 表示停止推进。\n" +
+            "范围：形态键值的变化范围（0~1）。0 表示不变，1 表示覆盖整个 0~1。\n" +
+            "基准点：变化区间的位置（0~1）。0 贴近 0，1 贴近 1；如幅度 0.5 + 基准点 0.5 → 变化 0.25~0.75。幅度为 1 时基准点无影响。"
+    };
+
+    public static string ParamHelpGroup => Current switch
+    {
+        UiLanguage.Japanese =>
+            "位相：マスターとの位相差（-1~1）。0 で同期、0.5 で半周期ずれ（ほぼ逆相）。\n" +
+            "幅：従動シェイプキーの変化範囲（0~1）。0 で変化なし、1 で 0~1 全体。\n" +
+            "基準点：変化範囲の位置（0~1）。0 で 0 側、1 で 1 側。例：幅 0.5・基準点 0.5 → 変化 0.25~0.75。幅 1 のとき基準点は影響しません。",
+        UiLanguage.English =>
+            "Phase: offset from the master animation (-1~1). 0 = in sync, 0.5 = half a cycle apart (roughly opposite).\n" +
+            "Range: how much this shapekey changes (0~1). 0 = no change, 1 = full 0~1.\n" +
+            "Base: where that range sits (0~1). 0 hugs 0, 1 hugs 1; e.g. Range 0.5 + Base 0.5 -> 0.25~0.75. Base has no effect when Range is 1.",
+        _ =>
+            "相位：与主控动画的相位差（-1~1）。0 与主控同步，0.5 错开半个周期（大致反向）。\n" +
+            "范围：从动形态键的变化范围（0~1）。0 表示不变，1 表示覆盖整个 0~1。\n" +
+            "基准点：变化区间的位置（0~1）。0 贴近 0，1 贴近 1；如幅度 0.5 + 基准点 0.5 → 变化 0.25~0.75。幅度为 1 时基准点无影响。"
     };
 
     public static string SearchLabel => Current switch
@@ -424,7 +463,7 @@ public static class UiText
                 "accnipl" => "左乳饰",
                 "accanl" => "后庭饰",
                 "accvag" => "私处饰",
-                "accxxx" => "局部饰品",
+                "accxxx" => "accxxx",
                 "handitemr" => "右手道具",
                 "handiteml" => "左手道具",
                 "chikubi" => "乳头",
