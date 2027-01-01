@@ -56,6 +56,7 @@ public sealed class MorphController
     private readonly HashSet<MorphKeyPair> _currentBoundPairs = new();
     private readonly List<MorphKeyPair> _pendingResets = new();
     private readonly HashSet<TMorph> _dirtyMorphs = new();
+    private readonly List<TMorph> _flushList = new();
     private readonly List<TMorph> _scratchMorphList = new();
     private readonly List<TMorph> _deadMorphs = new();
 
@@ -190,13 +191,11 @@ public sealed class MorphController
         if (maid == null || maid.body0 == null)
             return;
 
-        _scratchMorphList.Clear();
-        CollectBodyMorphs(maid.body0, _scratchMorphList);
-        for (var i = 0; i < _scratchMorphList.Count; i++)
+        // 已绑定的部件需要恢复权重，新部件由 RebuildBindings 的差量处理。
+        foreach (var morph in _morphBindings.Keys)
         {
-            var morph = _scratchMorphList[i];
-            _activeMorphs.Add(morph);
-            _dirtyMorphs.Add(morph);
+            if (ReferenceEquals(morph.bodyskin?.body, maid.body0))
+                _dirtyMorphs.Add(morph);
         }
 
         BindingsDirty = true;
@@ -248,8 +247,8 @@ public sealed class MorphController
     /// </summary>
     public void RebuildBindings(List<ShapeAnimatorEntry> entries, MaidTracker maidTracker, bool pluginEnabled)
     {
-        BindingsDirty = false;
         SyncActiveMorphsFromMaids(maidTracker.Maids);
+        BindingsDirty = false;
 
         _previousBoundPairs.Clear();
         foreach (var kvp in _morphBindings)
@@ -340,9 +339,6 @@ public sealed class MorphController
         for (var i = 0; i < morphList.Count; i++)
         {
             var morph = morphList[i];
-            if (!morph.Contains(entry.Tag))
-                continue;
-
             var morphIdxObj = morph.hash[entry.Tag];
             if (morphIdxObj is not int morphIdx || morphIdx < 0 || morphIdx >= morph.MorphCount)
                 continue;
@@ -396,26 +392,26 @@ public sealed class MorphController
 
     /// <summary>
     ///     在 Harmony Prefix (FixBlendValues / FixBlendValues_Face) 中执行的热路径：
-    ///     零 GC、零字典查表，直接通过预缓存索引写入 BlendValues 与 BlendValuesBackup。
+    ///     通过预缓存索引写入 BlendValues 与 BlendValuesBackup。
     /// </summary>
+    internal void OnBlend(TMorph morph, bool face)
+    {
+        ApplyBindingsToMorph(morph);
+        if (_dirtyMorphs.Contains(morph) && face == IsFaceMorph(morph))
+            _dirtyMorphs.Remove(morph);
+    }
+
     public void ApplyBindingsToMorph(TMorph morph)
     {
         if (!ShapeAnimatorPlugin.EnabledConfig.Value)
             return;
 
-        if (_pendingMorphs.Count > 0 && _pendingMorphs.Remove(morph))
+        if (_pendingMorphs.Count > 0 && _pendingMorphs.Contains(morph) && IsMorphUsable(morph))
         {
-            var plugin = ShapeAnimatorPlugin.Instance;
-            if (plugin != null && IsMorphUsable(morph))
-            {
-                if (plugin.MaidTracker.Refresh())
-                    plugin.MaidTracker.ResolveAll(plugin.Entries);
-                RebuildBindings(plugin.Entries, plugin.MaidTracker, true);
-            }
-            else
-            {
-                BindingsDirty = true;
-            }
+            // 同一批换装可能创建几十个网格，交由下一次 Update 集中解析一次。
+            _pendingMorphs.Remove(morph);
+            ShapeAnimatorPlugin.Instance.MaidTracker.NeedsRefresh = true;
+            BindingsDirty = true;
         }
 
         if (!_morphBindings.TryGetValue(morph, out var bindings) || bindings.Count == 0)
@@ -452,6 +448,7 @@ public sealed class MorphController
                     reset.MorphIndex < reset.Morph.MorphCount)
                 {
                     reset.Morph.SetBlendValues(reset.MorphIndex, 0f);
+                    _dirtyMorphs.Add(reset.Morph);
                 }
             }
 
@@ -461,9 +458,14 @@ public sealed class MorphController
         if (_dirtyMorphs.Count == 0)
             return;
 
-        foreach (var morph in _dirtyMorphs)
+        // FixBlendValues 会再次进入补丁，回调可能改变待刷新集合。
+        foreach (var dirty in _dirtyMorphs)
+            _flushList.Add(dirty);
+
+        for (var i = 0; i < _flushList.Count; i++)
         {
-            if (!IsMorphUsable(morph))
+            var morph = _flushList[i];
+            if (!_dirtyMorphs.Remove(morph) || !IsMorphUsable(morph))
                 continue;
 
             try
@@ -483,7 +485,7 @@ public sealed class MorphController
             }
         }
 
-        _dirtyMorphs.Clear();
+        _flushList.Clear();
     }
 
     public sealed class ShapekeyItem
@@ -697,6 +699,7 @@ public sealed class MorphController
         _currentBoundPairs.Clear();
         _pendingResets.Clear();
         _dirtyMorphs.Clear();
+        _flushList.Clear();
         _currentFaceControlledMaids.Clear();
         BindingsDirty = true;
     }

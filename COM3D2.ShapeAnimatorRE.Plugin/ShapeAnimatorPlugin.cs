@@ -70,6 +70,14 @@ public sealed class ShapeAnimatorPlugin : BaseUnityPlugin
         ReloadPresets();
 
         _harmony = Harmony.CreateAndPatchAll(typeof(MorphPatches), PluginGuid + ".MorphPatches");
+        try
+        {
+            _harmony.PatchAll(typeof(MorphBlend));
+        }
+        catch (Exception ex)
+        {
+            Log.LogWarning($"无法应用形态键混合优化，继续使用已有混合路径。{ex.Message}");
+        }
 
         SceneManager.sceneLoaded += OnSceneLoaded;
         SceneManager.sceneUnloaded += OnSceneUnloaded;
@@ -153,8 +161,11 @@ public sealed class ShapeAnimatorPlugin : BaseUnityPlugin
         {
             AnimatorEngine.Tick(Entries, GroupManager, MorphController, DeltaTimeCompensationConfig.Value);
         }
+    }
 
-        // 每帧合并刷新一次所有脏 TMorph（同一 TMorph 每帧只重算一次顶点）
+    private void LateUpdate()
+    {
+        // Maid.Update 或其他插件已混合过的网格会在对应的钩子中出队。
         MorphController.FlushDirtyMorphs();
     }
 

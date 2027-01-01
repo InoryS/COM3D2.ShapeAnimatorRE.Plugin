@@ -381,8 +381,6 @@ public sealed class ShapeAnimatorUI
                     if (Mathf.Abs(groupOffset - entry.GroupOffset) > 1e-6f)
                     {
                         entry.GroupOffset = groupOffset;
-                        _plugin.MorphController.MarkEntryDirty(entry);
-                        anyValueChanged = true;
                     }
 
                     rectItem.y += rectItem.height;
@@ -390,8 +388,6 @@ public sealed class ShapeAnimatorUI
                     if (Mathf.Abs(groupRange - entry.GroupModulate2) > 1e-6f)
                     {
                         entry.GroupModulate2 = groupRange;
-                        _plugin.MorphController.MarkEntryDirty(entry);
-                        anyValueChanged = true;
                     }
 
                     rectItem.y += rectItem.height;
@@ -399,8 +395,6 @@ public sealed class ShapeAnimatorUI
                     if (Mathf.Abs(groupPoint - entry.GroupPoint) > 1e-6f)
                     {
                         entry.GroupPoint = groupPoint;
-                        _plugin.MorphController.MarkEntryDirty(entry);
-                        anyValueChanged = true;
                     }
 
                     if (GetParamFieldState(entry, isGroupSlave: true).ShowHelp)
@@ -469,8 +463,6 @@ public sealed class ShapeAnimatorUI
                         if (Mathf.Abs(speed - entry.Modulate1) > 1e-6f)
                         {
                             entry.Modulate1 = speed;
-                            _plugin.MorphController.MarkEntryDirty(entry);
-                            anyValueChanged = true;
                         }
 
                         rectItem.Set(rectScrollInner.x, rectItem.y + itemHeight * 2f, rectScrollInner.width, itemHeight);
@@ -478,8 +470,6 @@ public sealed class ShapeAnimatorUI
                         if (Mathf.Abs(range - entry.Modulate2) > 1e-6f)
                         {
                             entry.Modulate2 = range;
-                            _plugin.MorphController.MarkEntryDirty(entry);
-                            anyValueChanged = true;
                         }
 
                         rectItem.Set(rectScrollInner.x, rectItem.y + itemHeight * 3f, rectScrollInner.width, itemHeight);
@@ -487,8 +477,6 @@ public sealed class ShapeAnimatorUI
                         if (Mathf.Abs(point - entry.Point) > 1e-6f)
                         {
                             entry.Point = point;
-                            _plugin.MorphController.MarkEntryDirty(entry);
-                            anyValueChanged = true;
                         }
 
                         if (GetParamFieldState(entry, isGroupSlave: false).ShowHelpAnim)

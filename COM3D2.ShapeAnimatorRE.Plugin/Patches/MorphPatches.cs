@@ -44,13 +44,30 @@ internal static class MorphPatches
     }
 
     [HarmonyPatch(typeof(TMorph), nameof(TMorph.FixBlendValues))]
-    [HarmonyPatch(typeof(TMorph), nameof(TMorph.FixBlendValues_Face))]
+#if COM3D25_UNITY_2022
+    [HarmonyPatch(typeof(TMorphSkin), nameof(TMorphSkin.FixBlendValues))]
+#endif
     [HarmonyPrefix]
     private static void TMorph_FixBlendValues_Prefix(TMorph __instance)
     {
+        ApplyBindings(__instance, false);
+    }
+
+    [HarmonyPatch(typeof(TMorph), nameof(TMorph.FixBlendValues_Face))]
+#if COM3D25_UNITY_2022
+    [HarmonyPatch(typeof(TMorphSkin), nameof(TMorphSkin.FixBlendValues_Face))]
+#endif
+    [HarmonyPrefix]
+    private static void TMorph_FixBlendValues_Face_Prefix(TMorph __instance)
+    {
+        ApplyBindings(__instance, true);
+    }
+
+    private static void ApplyBindings(TMorph morph, bool face)
+    {
         try
         {
-            ShapeAnimatorPlugin.Instance?.MorphController.ApplyBindingsToMorph(__instance);
+            ShapeAnimatorPlugin.Instance?.MorphController.OnBlend(morph, face);
         }
         catch (Exception ex)
         {
@@ -86,21 +103,6 @@ internal static class MorphPatches
         catch (Exception ex)
         {
             LogOnce("TMorphSkin_DeleteObj_Prefix", ex);
-        }
-    }
-
-    [HarmonyPatch(typeof(TMorphSkin), nameof(TMorphSkin.FixBlendValues))]
-    [HarmonyPatch(typeof(TMorphSkin), nameof(TMorphSkin.FixBlendValues_Face))]
-    [HarmonyPrefix]
-    private static void TMorphSkin_FixBlendValues_Prefix(TMorphSkin __instance)
-    {
-        try
-        {
-            ShapeAnimatorPlugin.Instance?.MorphController.ApplyBindingsToMorph(__instance);
-        }
-        catch (Exception ex)
-        {
-            LogOnce("TMorphSkin_FixBlendValues_Prefix", ex);
         }
     }
 #endif
